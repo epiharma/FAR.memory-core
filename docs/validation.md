@@ -1,4 +1,41 @@
-# Independent validation record
+# Storage adapter integration validation
+
+The baseline was clean at `d785b606b00d0780803ce38fc42357e81d1ce05f`. Both previously recorded hashes matched and 59 tests passed in 6.41 s before edits. The same digest recipe below gives **`8bdf56171df451c9e1662a6a4a2b3760f0421bd77a7fba4c48f6c24daf615d80`** for the final 47 non-documentation files and `bf1e01582bbeef368cb14a8b8ae49ec13a2d3f709db23755c9462a9684329527` for the 15 package files. Installed wheel SHA-256 is `a0b35583e232a8ba904d431251a46cfc19640d6fd3f105c8317a6c908222ce8a`.
+
+Run from the repository root on Windows with CPython 3.14.2 and the tool aliases in the historical record below. Each check exited 0 except the explicitly unavailable interpreter check.
+
+| Command | Observed result |
+|---|---|
+| `& $tools -m pytest -q` | 74 passed in 6.81 s |
+| `& $tools -m pytest -q tests/test_backend_contract.py` | 15 passed, seven cases per backend and one demonstration |
+| `& $tools -m pytest -q tests/test_concurrency.py tests/test_failure_recovery.py tests/test_audit_failures.py tests/test_backend_contract.py` | Three runs, 32 passed each |
+| `& $ruff check src tests examples` and `& $ruff format --check src tests examples` | Clean, 38 files formatted |
+| `& $types -m mypy --no-incremental src examples` | Strict checking passed for 17 files |
+| `python -m compileall -q -f src tests examples` | Compilation succeeded |
+| `& $tools -m build --no-isolation --outdir dist/adapters` | Built sdist and wheel with SOURCE_DATE_EPOCH=1796071254 |
+| `python -m venv dist/adapters/env` then `& dist/adapters/env/Scripts/python -m pip install --no-index --no-deps dist/adapters/far_memory_core-0.1.0.dev0-py3-none-any.whl` | Installed the local wheel |
+| `& dist/adapters/env/Scripts/python -I examples/smoke.py` and `& dist/adapters/env/Scripts/python -I examples/custom_storage.py` | Both examples passed against the installed package |
+| Documentation check below | Both README Python blocks and the adapter guide composition passed. Import resolved under the new environment's Lib/site-packages. |
+| `py -3.11 -V` | Exit 1, no suitable runtime. CPython 3.11 execution remains UNVERIFIED. |
+
+```powershell
+@'
+import re, sys
+from pathlib import Path
+import far_memory_core
+assert Path(far_memory_core.__file__).resolve().is_relative_to(Path(sys.prefix) / "Lib/site-packages")
+print(far_memory_core.__file__)
+sys.path.append(str(Path.cwd()))
+for path in ("README.md", "docs/storage-adapters.md"):
+    for block in re.findall(r"```python\n(.*?)```", Path(path).read_text(encoding="utf-8"), re.S):
+        exec(block, {})
+        print(path, "example passed")
+'@ | & dist/adapters/env/Scripts/python -I -
+```
+
+Controlled local integration is READY for the tested compositions. Existing architecture regression PASS, public contracts COMPLETE, injection VERIFIED, conformance PASS, independent demonstration PASS and documentation examples VERIFIED. Production persistent storage is NOT IMPLEMENTED. Distributed correctness and full-agent integration are NOT VALIDATED. Production readiness is NOT ASSESSED. The previous performance measurements and CPython 3.12 results below apply to the audited baseline.
+
+# Historical independent validation record
 
 **59 tests passed on both CPython 3.14.2 and CPython 3.12.14.** The 25 added cases include nine that fail against the archived baseline and pass on the hardened checkout. Ten repeated runs of the concurrency, maintenance and failure suites also passed. The installed wheel passed the public API smoke on 3.14.2.
 

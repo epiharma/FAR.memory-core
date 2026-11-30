@@ -25,10 +25,21 @@ from .search import (
     SearchQuery,
     SearchResult,
     SimilarityStrategy,
+    StrategyKey,
     started_in_window,
 )
 from .snapshot import InvalidSnapshot
-from .storage import GraphRepository, PayloadRepository, UnitOfWork
+from .storage import (
+    Edge,
+    GraphReader,
+    GraphRepository,
+    PayloadReader,
+    PayloadRepository,
+    ReadView,
+    Record,
+    Transaction,
+    UnitOfWork,
+)
 
 __all__ = [
     "Action",
@@ -57,6 +68,13 @@ __all__ = [
     "SearchResult",
     "SensorySnapshot",
     "SimilarityStrategy",
+    "Edge",
+    "GraphReader",
+    "PayloadReader",
+    "ReadView",
+    "Record",
+    "StrategyKey",
+    "Transaction",
     "UnitOfWork",
     "started_in_window",
 ]

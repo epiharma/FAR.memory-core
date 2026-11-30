@@ -67,3 +67,21 @@ Similarity indexing runs after commit. Use `retry_indexing()` after recovering a
 ## Validation and integration
 
 The [implementation handoff](docs/implementation.md) maps design sections to code and tests, records the local binding decisions, and lists open integration contracts. The [validation record](docs/validation.md) gives the commands and results for this working tree.
+
+## Using Custom Storage Backends
+
+The host passes one transactional graph/payload store and a separately rebuildable search index to the existing constructor. This example runs from the project or unpacked source distribution with the wheel installed.
+
+```python
+from far_memory_core import AgentClock, InMemorySearchIndex, InMemoryUnitOfWork, Memory, MemoryConfig, Pain
+
+config = MemoryConfig.from_toml("examples/experimental.toml")
+clock = AgentClock()
+clock.resume()
+with Memory(config, clock, unit_of_work=InMemoryUnitOfWork(), search_index=InMemorySearchIndex()) as memory:
+    node = memory.write(Pain(0, 0, 0.5))
+    assert memory.get_metadata(node).id == node
+clock.pause()
+```
+
+For an independently implemented store and index, run `python -I examples/custom_storage.py` with the installed package. The example exercises all six consumer operations, search indexing, snapshot replacement and logical expiration. Adapter authors can run the same contract tests used for the reference backend. [Adapter contracts and conformance instructions](docs/storage-adapters.md)
