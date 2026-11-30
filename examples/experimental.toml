@@ -1,0 +1,10 @@
+# Example for local experiments. All time values are seconds.
+[memory]
+base_weight = 1.0
+affective_decay_factor = 0.5
+max_propagation_depth = 10
+initial_ttl_coefficient = 3600.0
+retrieval_ttl_coefficient = 600.0
+propagation_ttl_coefficient = 3600.0
+max_transition_gap = 5.0
+gc_interval_seconds = 1.0
