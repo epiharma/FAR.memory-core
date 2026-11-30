@@ -1,0 +1,20 @@
+# Synthetic local workload. Time and TTL coefficients are in logical seconds.
+[memory]
+base_weight = 1.0
+affective_decay_factor = 0.5
+max_propagation_depth = 10
+initial_ttl_coefficient = 3600.0
+retrieval_ttl_coefficient = 2.0
+propagation_ttl_coefficient = 4.0
+max_transition_gap = 1.0
+gc_interval_seconds = 3600.0
+
+[workload]
+seed = 63917
+payload_bytes = 128
+affect_every = 8
+batch_size = 8
+reader_threads = 4
+reads_per_thread = 32
+searches = 40
+search_limit = 10

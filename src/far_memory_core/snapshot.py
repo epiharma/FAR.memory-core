@@ -165,10 +165,19 @@ def decode(data: bytes) -> Snapshot:
                 predecessors.setdefault(b, set()).add(a)
             edges.append(Edge(a, b, kind))
         for a, b in combinations(sorted(nodes), 2):
-            if (a, b) not in pairs and overlaps(
-                nodes[a][0].metadata, nodes[b][0].metadata
-            ):
+            if (a, b) in pairs:
+                continue
+            left, right = nodes[a][0].metadata, nodes[b][0].metadata
+            if overlaps(left, right):
                 raise InvalidSnapshot("missing CoTemporal edge")
+            # A touching predecessor already present at the write is eligible
+            # under every historical gap and ties for the latest possible end.
+            if (
+                left.created_at < right.created_at and left.ended_at == right.started_at
+            ) or (
+                right.created_at < left.created_at and right.ended_at == left.started_at
+            ):
+                raise InvalidSnapshot("missing zero-gap predecessor")
         for target, sources in predecessors.items():
             end_times = {nodes[n][0].metadata.ended_at for n in sources}
             if len(end_times) != 1:

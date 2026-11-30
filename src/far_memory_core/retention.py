@@ -35,7 +35,7 @@ def initialize_batch(
         if deadline <= now:
             raise ValueError("initial TTL is below clock precision")
         set_deadline(graph, node, deadline)
-        if row.intensity is None:
+        if not row.intensity or not config.propagation_ttl_coefficient:
             continue
         for neighbor, hops in distances(
             graph, [node], config.max_propagation_depth

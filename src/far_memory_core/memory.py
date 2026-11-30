@@ -1,4 +1,6 @@
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from logging import getLogger
 from threading import Lock, RLock
 from typing import Self
 from uuid import UUID, uuid4
@@ -17,6 +19,7 @@ from .domain import (
     NodeMetadata,
     Pain,
     SensorySnapshot,
+    number,
 )
 from .expiration import Background, ExpirationQueue
 from .in_memory import InMemoryUnitOfWork
@@ -32,7 +35,7 @@ from .search import (
     StrategyKey,
     TimeFilter,
 )
-from .storage import GraphReader, ReadView, Record, UnitOfWork
+from .storage import GraphReader, ReadView, Record, Transaction, UnitOfWork
 from .topology import connect_batch
 from .weight import distances, recalculate
 
@@ -63,6 +66,7 @@ class Memory:
         self._writer = RLock()
         self._lifecycle = Lock()
         self._background: Background | None = None
+        self._retiring: Background | None = None
         self._deadlines = ExpirationQueue()
         self._garbage: set[UUID] = set()
         self._cleaning = False
@@ -70,10 +74,12 @@ class Memory:
 
     @property
     def config(self) -> MemoryConfig:
-        return self._config
+        with self._writer:
+            return self._config
 
     def start(self) -> None:
         with self._lifecycle, self._writer:
+            self._require_stopped_workers()
             if self._background is not None:
                 raise RuntimeError("memory is already running")
             self._deadlines.rebuild(self._store.read().graph)
@@ -90,9 +96,15 @@ class Memory:
     def stop(self) -> None:
         with self._lifecycle:
             with self._writer:
-                background, self._background = self._background, None
-            if background is not None:
-                background.close()
+                if self._background is not None:
+                    self._retiring, self._background = self._background, None
+            if self._retiring is not None:
+                self._retiring.close()
+                self._retiring = None
+
+    def _require_stopped_workers(self) -> None:
+        if self._retiring is not None:
+            raise RuntimeError("retry stop() to finish worker shutdown")
 
     def __enter__(self) -> Self:
         self.start()
@@ -107,6 +119,7 @@ class Memory:
         return self._background
 
     def _expire(self, now: float) -> None:
+        number(now, "clock time")
         graph = self._store.read().graph
         try:
             due = self._deadlines.due(now, graph)
@@ -117,16 +130,21 @@ class Memory:
                 for node in due:
                     tx.graph.remove(node)
                 recalculate(tx.graph, affected.keys() - due, self.config)
+                pending = self._garbage | due
         except BaseException:
             self._deadlines.rebuild(graph)
             raise
-        self._garbage.update(due)
+        self._garbage = pending
         self._schedule_cleanup()
 
     def _schedule_cleanup(self) -> None:
         if self._garbage and self._background is not None and not self._cleaning:
             self._cleaning = True
-            self._background.submit(self._cleanup)
+            try:
+                self._background.submit(self._cleanup)
+            except Exception:
+                self._cleaning = False
+                getLogger(__name__).exception("could not schedule physical cleanup")
 
     def _cleanup(self) -> None:
         try:
@@ -170,7 +188,11 @@ class Memory:
 
     def _begin_reindex(self, nodes: Collection[UUID], background: Background) -> None:
         self._indexing.ready.clear()
-        background.submit(self._indexing.reset)
+        try:
+            background.submit(self._indexing.reset)
+        except Exception:
+            getLogger(__name__).exception("could not schedule index rebuild")
+            return
         self._indexing.enqueue(nodes, background.submit)
 
     def retry_indexing(self) -> None:
@@ -198,6 +220,7 @@ class Memory:
         self, data: bytes, *, config: MemoryConfig | None = None
     ) -> None:
         with self._lifecycle, self._writer:
+            self._require_stopped_workers()
             if self._background is not None:
                 raise RuntimeError("stop memory before restoring a snapshot")
             staged = snapshot.decode(data)
@@ -205,21 +228,44 @@ class Memory:
             if not isinstance(effective, MemoryConfig):
                 raise TypeError("config must be a validated MemoryConfig")
             queue = ExpirationQueue()
-            with (
-                self._clock.restoring(staged.clock),
-                self._store.transaction(replace=True) as tx,
-            ):
-                for node, (row, item) in staged.nodes.items():
-                    tx.graph.put(row)
-                    tx.payloads.put(node, item)
-                for edge in staged.edges:
-                    tx.graph.link(edge)
-                recalculate(tx.graph, tx.graph.nodes(), effective)
-                queue.rebuild(tx.graph)
+            previous_time: float | None = None
+            try:
+                with self._store.transaction(replace=True) as tx:
+                    for node, (row, item) in staged.nodes.items():
+                        tx.graph.put(row)
+                        tx.payloads.put(node, item)
+                    for edge in staged.edges:
+                        tx.graph.link(edge)
+                    recalculate(tx.graph, tx.graph.nodes(), effective)
+                    queue.rebuild(tx.graph)
+                    guard = self._clock.restoring(staged.clock)
+                    if tx.guard_publication is not None:
+                        tx.guard_publication(guard)
+                    else:
+                        # Legacy adapters are restored with the shared agent offline.
+                        before = self._clock.now()
+                        with guard:
+                            pass
+                        previous_time = before
+            except BaseException:
+                if previous_time is not None:
+                    with self._clock.restoring(previous_time):
+                        pass
+                raise
             self._config = effective
             self._deadlines = queue
             self._garbage.clear()
             self._indexing.ready.clear()
+
+    @contextmanager
+    def _deadline_transaction(self) -> Iterator[Transaction]:
+        # The writer lock hides staged heap entries until both stores commit.
+        try:
+            with self._store.transaction() as tx:
+                yield tx
+        except BaseException:
+            self._deadlines.rebuild(self._store.read().graph)
+            raise
 
     def write_batch(self, experiences: Sequence[Experience]) -> list[UUID]:
         items = tuple(experiences)
@@ -230,7 +276,7 @@ class Memory:
             now = self._clock.now()
             self._expire(now)
             ids = [uuid4() for _ in items]
-            with self._store.transaction() as tx:
+            with self._deadline_transaction() as tx:
                 for node, item in zip(ids, items, strict=True):
                     tx.payloads.put(node, item)
                     tx.graph.put(Record.new(node, item, now))
@@ -239,7 +285,7 @@ class Memory:
                 recalculate(tx.graph, affected.keys(), self.config)
                 changed = initialize_batch(tx.graph, ids, now, self.config)
                 deadlines = [(tx.graph.get(n).metadata.expires_at, n) for n in changed]
-            self._deadlines.update(deadlines)
+                self._deadlines.update(deadlines)
             self._indexing.enqueue(ids, background.submit)
             return ids
 
@@ -286,10 +332,11 @@ class Memory:
         with self._writer:
             self._require_running()
             self._expire(self._clock.now())
-            with self._store.transaction() as tx:
-                tx.graph.get(node_id)
+            with self._deadline_transaction() as tx:
+                previous = tx.graph.get(node_id).metadata.expires_at
                 item = tx.payloads.get(node_id)
                 reinforce(tx.graph, node_id, self.config)
                 result = MemoryNode(tx.graph.get(node_id).metadata, item)
-            self._deadlines.update([(result.metadata.expires_at, node_id)])
+                if result.metadata.expires_at != previous:
+                    self._deadlines.update([(result.metadata.expires_at, node_id)])
             return result

@@ -1,6 +1,6 @@
 """Ports for consistent read snapshots and atomic graph/payload transactions."""
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Protocol
@@ -93,6 +93,9 @@ class ReadView:
 class Transaction:
     graph: GraphRepository
     payloads: PayloadRepository
+    # Optional adapter hook. Hold the guard across publication and roll back
+    # the store before releasing readers if the guard fails on exit.
+    guard_publication: Callable[[AbstractContextManager[None]], None] | None = None
 
 
 class UnitOfWork(Protocol):

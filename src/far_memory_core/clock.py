@@ -27,12 +27,12 @@ class AgentClock:
         with self._lock:
             if self._anchor is None:
                 return self._elapsed
-            return self._elapsed + (self._source() - self._anchor)
+            return number(self._elapsed + (self._source() - self._anchor), "clock time")
 
     def resume(self) -> None:
         with self._lock:
             if self._anchor is None:
-                self._anchor = self._source()
+                self._anchor = number(self._source(), "clock source")
 
     def pause(self) -> None:
         with self._lock:

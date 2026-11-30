@@ -1,7 +1,7 @@
 """Copy-on-write in-memory storage. Payload bytes are never deep-copied."""
 
 from collections.abc import Collection, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from threading import Lock
 from uuid import UUID
 
@@ -91,11 +91,20 @@ class InMemoryUnitOfWork:
             rows = {} if replace else self._rows.copy()
             links = {} if replace else self._links.copy()
             items = {} if replace else self._items.copy()
-            yield Transaction(_Graph(rows, links), _Payloads(items))
+            guard: AbstractContextManager[None] = nullcontext()
+
+            def guard_publication(context: AbstractContextManager[None]) -> None:
+                nonlocal guard
+                guard = context
+
+            yield Transaction(_Graph(rows, links), _Payloads(items), guard_publication)
+            # Retained transaction handles cannot edit the published generation.
+            prepared = rows.copy(), links.copy(), items.copy()
             with self._publication:
-                # Detach the published generation even from retained adapter handles.
-                self._rows, self._links, self._items = (
-                    rows.copy(),
-                    links.copy(),
-                    items.copy(),
-                )
+                previous = self._rows, self._links, self._items
+                try:
+                    with guard:
+                        self._rows, self._links, self._items = prepared
+                except BaseException:
+                    self._rows, self._links, self._items = previous
+                    raise

@@ -1,33 +1,154 @@
-# Validation record
+# Independent validation record
 
-Validated on Windows with CPython 3.14.2 against FAR Memory design revision 3. The target Git repository is on an unborn `main` branch. The package version is `0.1.0.dev0`. The uncommitted package sources have SHA-256 `b7d1a316a635e4f2bc93f530ce8c0e4ff8e742ad19b3be7dc883ada7ed60f550`. This digest covers each immediate file in `src/far_memory_core`, sorted by filename, concatenating UTF-8 filename, NUL, LF-normalized content, and NUL.
+**59 tests passed on both CPython 3.14.2 and CPython 3.12.14.** The 25 added cases include nine that fail against the archived baseline and pass on the hardened checkout. Ten repeated runs of the concurrency, maintenance and failure suites also passed. The installed wheel passed the public API smoke on 3.14.2.
 
-## Commands and observed results
+## Environment and source identity
 
-All commands ran from `FAR.memory-core`. In the table, `$toolsPy` and `$ruff` refer to the neighboring audio package's existing development tools, and `$packagePy` is the project-local virtual environment. The neighboring project's interpreter provided pytest 9.2.0 and build 1.6.1. The local environment provided mypy 2.4.1 and the installed Memory wheel.
+Validation ran on Windows 11 x64 build 26300 on 2026-11-30. The review began on clean `main` at commit `68a0f8e989e03d0a15cab61b608b6934ee2a1225`, tree `4dfcefc55a6357f89570662e11a0d1b3d900b8a6`. The external design was Revision 3, SHA-256 `8ec0761a47c3dc0f7fb27591ad1ebc1b995c621087568eb7305862f52917499b`, checked before and after the code changes. The implementation and validation changes are in the working tree.
+
+| Final material | Identity |
+|---|---|
+| 44 non-documentation repository files, including all code, tests, examples, build and CI inputs | SHA-256 `1efaf420142b4e5931b02656971a4ca2a26f005196db229f66529520e5c900bc` |
+| 15 immediate package files under `src/far_memory_core` | SHA-256 `2a16e2d07ca98f9c0d17d3113ec09336198e6c4f1f8d36b4b4d6eb33279df8f6` |
+| Installed `far_memory_core-0.1.0.dev0-py3-none-any.whl` | SHA-256 `6564a9941f444638e6f2c6c91b444cc310169c9e3dcb9a307b22a5e3420f6382` |
+
+For each source digest, sort by name and concatenate UTF-8 name, NUL, LF-normalized file contents, NUL. The first uses repository-relative paths from Git, including nonignored untracked files, excluding `docs/`. The second uses package filenames. This command reproduces both from the repository root.
 
 ```powershell
-$toolsPy = "../FAR.audio-salience-detector/.venv/Scripts/python.exe"
-$ruff = "../FAR.audio-salience-detector/.venv/Scripts/ruff.exe"
-$packagePy = ".venv/Scripts/python.exe"
+@'
+from hashlib import sha256
+from pathlib import Path
+from subprocess import check_output
+paths = sorted(set(check_output(["git", "ls-files", "-co", "--exclude-standard"], text=True).splitlines()))
+def digest(entries):
+    h = sha256()
+    for name, path in entries:
+        h.update(name.encode() + b"\0" + path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return h.hexdigest()
+code = [p for p in paths if not p.startswith("docs/")]
+package = sorted(p for p in Path("src/far_memory_core").iterdir() if p.is_file())
+print(len(code), digest((p, Path(p)) for p in code))
+print(len(package), digest((p.name, p) for p in package))
+'@ | python -
 ```
 
-| Command | Observed result |
-|---|---|
-| `python -m unittest discover -v` before implementation | Zero tests discovered in the empty repository. Exit 1 on this Python version. |
-| `& $toolsPy -m pytest -q` | 34 passed in 3.62 s |
-| `& $toolsPy -m pytest -q tests/test_concurrency.py tests/test_indexing.py tests/test_failure_recovery.py` | 11 passed on a separate run |
-| `& $ruff check src tests examples` | All checks passed with Ruff 0.17.6 |
-| `& $ruff format --check src tests examples` | All 31 Python files formatted |
-| `& $packagePy -m mypy src examples/smoke.py` | Strict check passed for 15 source files with Python 3.11 as the target |
-| `python -m compileall -q src tests examples` | Exit 0 |
-| `& $toolsPy -m build --no-isolation` | Source archive and universal Python wheel built successfully |
-| `& $packagePy -m pip install --no-index --no-deps dist/far_memory_core-0.1.0.dev0-py3-none-any.whl` | Installed the local wheel |
-| `& $packagePy -I examples/smoke.py` | All six public operations, snapshot restore, and exact expiration passed |
-| `& $packagePy -I -c "import far_memory_core; print(far_memory_core.__file__)"` | Resolved the package from the project virtual environment's installed `site-packages` |
+Local tools were pytest 9.2.0, Ruff 0.17.6, mypy 2.4.1, build 1.6.1, setuptools 84.2.1, wheel 0.48.0 and pip 25.3. The pre-existing project environment contained mypy and an older installed build of Memory. The neighboring project's environment contained pytest, Ruff and build. The wheel check used a newly created environment. The documented split-tool workflow was reproducible on this host. The repository declares version ranges for its development tools.
 
-## Evidence and readiness
+```powershell
+$tools = "../FAR.audio-salience-detector/.venv/Scripts/python.exe"
+$ruff = "../FAR.audio-salience-detector/.venv/Scripts/ruff.exe"
+$types = ".venv/Scripts/python.exe"
+$base = "dist/audit-baseline"
+$final = "dist/audit-final"
+$wheel = "far_memory_core-0.1.0.dev0-py3-none-any.whl"
+```
 
-The suite includes all 24 permutations of a four-type batch, generated cyclic graphs checked against Floyd–Warshall distances, and 45 generated write/expiration steps checked against an independent live-weight calculation and snapshot round trips. Controlled-clock tests check exact expiration and stale heap entries. Barriers and events force both orderings of a retrieval/expiration race and hold multiple readers on one generation while a writer commits. Failure injection covers write, retrieval, expiration, physical cleanup, index publication/reset, and restore. The [traceability matrix](implementation.md) identifies the validating modules.
+## Baseline before source edits
 
-The installed wheel is ready for local integration with an upstream caller that supplies appropriately selected experience, a shared clock, and explicit configuration. Runtime testing used CPython 3.14.2. Full-agent integration, media-specific strategies, sustained-load behavior, other interpreter versions, and production storage have no validation results in this handoff.
+Each row ran from `FAR.memory-core`. The historical empty-repository unittest discovery applied to a different source state. The clean baseline contained 34 pytest cases. Git history and the tree object made a separate unborn-branch manifest unnecessary.
+
+| Command | Exit | Observation |
+|---|---:|---|
+| `git status --short --branch`, `git log -5 --oneline --decorate`, `git rev-parse HEAD 'HEAD^{tree}'` | 0 each | Clean main tracking origin/main, two commits, identities above |
+| `Get-FileHash -LiteralPath '../FAR.intellectual-artifacts/FAR.memory-core/docs/design/FAR-memory-design.md'` | 0 | SHA-256 as above |
+| `& $tools -m pytest -q` | 0 | 34 passed in 3.72 s |
+| `& $tools -m pytest -q tests/test_concurrency.py tests/test_indexing.py tests/test_failure_recovery.py` | 0 | 11 passed in 0.13 s |
+| `& $ruff check src tests examples` and `& $ruff format --check src tests examples` | 0 each | Clean, 31 files formatted |
+| `& $types -m mypy src examples/smoke.py` | 0 | Strict configuration, 15 files |
+| `python -m compileall -q src tests examples` | 0 | Compilation succeeded |
+| `& $tools -m build --no-isolation --outdir dist/audit-baseline` | 0 | Built sdist and wheel |
+| `python -m venv dist/audit-baseline/env` then `& "$base/env/Scripts/python" -m pip install --no-index --no-deps "$base/$wheel"` | 0 each | Fresh baseline wheel installation |
+| `& "$base/env/Scripts/python" -I examples/smoke.py` and isolated import-origin assertion | 0 each | Six operations, restore and exact expiry passed. Import resolved under the baseline environment's Lib/site-packages. |
+
+## Defect reproduction
+
+Eight initially failing cases in `test_audit_failures.py` exited 1 on unmodified production code. The missing zero-gap predecessor check also failed before changing the decoder. To check source attribution after hardening, the final regression files were copied into a separate archive of the original commit. **All nine cases failed there in 0.44 s (exit 1).** The [finding register](architecture-audit.md) gives the individual expected and observed behavior, cause, remediation and severity.
+
+```powershell
+$runner = (Resolve-Path $tools).Path
+git archive --format=zip --output=dist/audit-baseline/source.zip 68a0f8e
+Expand-Archive -LiteralPath "$base/source.zip" -DestinationPath "$base/source"
+Copy-Item -LiteralPath tests/test_audit_failures.py,tests/test_audit_boundaries.py -Destination "$base/source/tests"
+Push-Location "$base/source"
+& $runner -m pytest -q --tb=line tests/test_audit_failures.py tests/test_audit_boundaries.py::test_missing_last_zero_gap_transition_is_impossible_under_any_config
+Pop-Location
+```
+
+Use a fresh destination for archive extraction. The setup commands succeeded. The pytest failures were two changed authoritative snapshots after heap faults, a partially replaced snapshot after clock failure, two scheduler exceptions, premature admission of restore after interrupted shutdown, a missing live node after a nonfinite clock sample, duplicate zero-credit heap entries and acceptance of an impossible snapshot.
+
+## Final checks
+
+| Command | Exit | Observation |
+|---|---:|---|
+| `& $tools -m pytest -q` | 0 | 59 passed in 6.08 s on CPython 3.14.2 |
+| `& $tools -m pytest -q tests/test_audit_boundaries.py tests/test_audit_failures.py tests/test_audit_histories.py` | 0 | 25 passed in 2.05 s |
+| Repetition command below | 0 on all ten runs | 32 passed per run, 320 executions, 0.21–0.36 s per run |
+| CPython 3.12 command below | 0 | 59 passed in 5.89 s on 3.12.14 |
+| `& $ruff check src tests examples` | 0 | All checks passed. An intermediate run found an unsorted benchmark import and exited 1. |
+| `& $ruff format --check src tests examples` | 0 | 35 files already formatted |
+| `& $types -m mypy --no-incremental src examples` | 0 | Strict, Python 3.11 target, 16 files, including the benchmark |
+| `python -m compileall -q -f src tests examples` | 0 | Forced byte compilation succeeded |
+| Finite-configuration probe below | 0 | All 24 nonfinite values rejected at initialization |
+| Nine synthetic trials at 96, 384 and 1,536 nodes | 0 each | Measurements and workload parameters in [benchmarks](benchmarks.md) |
+| `& $tools -m build --no-isolation --outdir dist/audit-final` with SOURCE_DATE_EPOCH=1796071254 | 0 | Built sdist and universal Python wheel using the local backend |
+| `python -m venv dist/audit-final/env` then `& "$final/env/Scripts/python" -m pip install --no-index --no-deps "$final/$wheel"` | 0 each | Installed the audited wheel in a fresh environment |
+| `& "$final/env/Scripts/python" -I examples/smoke.py` | 0 | Public write, batch, search, neighbor, metadata, retrieve, offline restore and exact expiration passed |
+| Isolated wheel-origin and content check below | 0 | All 15 installed files match the archive bytes and the audited package source after line-ending normalization |
+| `py -3.11 -V` | 1 | No suitable 3.11 runtime on this host. Runtime compatibility with the declared minimum remains UNVERIFIED. |
+
+```powershell
+foreach ($iteration in 1..10) {
+    & $tools -m pytest -q tests/test_concurrency.py tests/test_indexing.py tests/test_failure_recovery.py tests/test_audit_failures.py tests/test_audit_boundaries.py
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+```
+
+The bundled CPython 3.12 interpreter did not include pytest. Its suite used the available pure-Python pytest tools with third-party plugin autoload disabled. Test discovery used the checkout's `pythonpath = ["src"]`. The launcher listed only the system 3.14.2 interpreter. No hosted CI run was used as evidence.
+
+```powershell
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+& 'C:/Users/xarma/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe' -I -c "import sys; from pathlib import Path; sys.path.append(str(Path('../FAR.audio-salience-detector/.venv/Lib/site-packages').resolve())); import pytest; raise SystemExit(pytest.main(['-q']))"
+```
+
+```powershell
+$env:PYTHONPATH = 'src'
+@'
+from dataclasses import fields, replace
+from far_memory_core import MemoryConfig
+cfg = MemoryConfig.from_toml('examples/experimental.toml')
+count = 0
+for field in fields(cfg):
+    for value in (float('nan'), float('inf'), -float('inf')):
+        try:
+            replace(cfg, **{field.name: value})
+        except ValueError:
+            count += 1
+        else:
+            raise AssertionError((field.name, value))
+print(count, 'nonfinite field values rejected')
+'@ | python -
+```
+
+The isolated wheel check explicitly verifies the import root and every package member. The smoke imports from the environment even when launched inside the checkout.
+
+```powershell
+@'
+from hashlib import sha256
+from pathlib import Path
+import sys
+from zipfile import ZipFile
+import far_memory_core
+pkg = Path(far_memory_core.__file__).resolve().parent
+assert pkg.parent == Path(sys.prefix).resolve() / "Lib" / "site-packages"
+wheel = next(Path("dist/audit-final").glob("*.whl"))
+with ZipFile(wheel) as archive:
+    entries = [p for p in archive.namelist() if p.startswith("far_memory_core/")]
+    for entry in entries:
+        data = archive.read(entry)
+        assert (pkg.parent / entry).read_bytes() == data
+        assert (Path("src") / entry).read_bytes().replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n")
+print(pkg, len(entries), sha256(wheel.read_bytes()).hexdigest())
+'@ | & "$final/env/Scripts/python" -I -
+```
+
+The [architecture audit](architecture-audit.md) gives the integration gate and the assumptions exercised here. Full-agent integration remains unvalidated and production readiness remains unassessed.
