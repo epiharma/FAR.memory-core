@@ -8,7 +8,6 @@ import pytest
 
 from far_memory_core import (
     Action,
-    AgentClock,
     InMemoryUnitOfWork,
     Memory,
     NodeType,
@@ -23,7 +22,7 @@ from tests.test_search import OctetDistance
 @pytest.mark.parametrize("operation", ["write", "retrieve"])
 def test_partial_heap_update_rolls_back(clock, tick, config, monkeypatch, operation):
     store = InMemoryUnitOfWork()
-    with Memory(config, clock, unit_of_work=store) as memory:
+    with Memory(config, clock.view, unit_of_work=store) as memory:
         original = memory.write(Pain(0, 0, 1))
         before = memory.export_snapshot()
         meta = memory.get_metadata(original)
@@ -53,20 +52,29 @@ def test_partial_heap_update_rolls_back(clock, tick, config, monkeypatch, operat
             memory.get_metadata(original)
 
 
-def test_clock_exit_failure_does_not_publish_replacement(tick, config):
-    class FallibleClock(AgentClock):
+def test_publication_guard_exit_failure_does_not_publish_replacement(
+    clock, tick, config
+):
+    from tests.host_support import restore_memory
+
+    class FallibleStore(InMemoryUnitOfWork):
         fail = False
 
         @contextmanager
-        def restoring(self, logical_time):
-            with super().restoring(logical_time):
-                yield
+        def transaction(self, *, replace=False):
+            with super().transaction(replace=replace) as tx:
+                yield tx
                 if self.fail:
-                    raise OSError("clock publication failed")
 
-    clock = FallibleClock(tick)
-    clock.resume()
-    memory = Memory(config, clock)
+                    @contextmanager
+                    def failure():
+                        yield
+                        raise OSError("publication failed")
+
+                    tx.guard_publication(failure())
+
+    store = FallibleStore()
+    memory = Memory(config, clock.view, unit_of_work=store)
     with memory:
         first = memory.write(Pain(0, 0, 1))
         earlier = memory.export_snapshot()
@@ -75,18 +83,19 @@ def test_clock_exit_failure_does_not_publish_replacement(tick, config):
         before = memory.export_snapshot()
         metadata = [memory.get_metadata(n) for n in (first, second)]
     clock.pause()
-    clock.fail = True
-    with pytest.raises(OSError, match="clock publication"):
-        memory.restore_snapshot(earlier, config=replace(config, base_weight=3))
+    store.fail = True
+    with pytest.raises(OSError, match="publication"):
+        restore_memory(memory, clock, earlier, config=replace(config, base_weight=3))
     assert clock.now() == 3 and memory.config == config
     assert memory.export_snapshot() == before
+    store.fail = False
     with memory:
         assert [memory.get_metadata(n) for n in (first, second)] == metadata
 
 
 def test_cleanup_submission_failure_is_retryable(clock, tick, config, monkeypatch):
     store = InMemoryUnitOfWork()
-    with Memory(config, clock, unit_of_work=store) as memory:
+    with Memory(config, clock.view, unit_of_work=store) as memory:
         node = memory.write(Pain(0, 0, 1))
         memory.drain_background()
         tick.time = 20
@@ -108,7 +117,7 @@ def test_cleanup_submission_failure_is_retryable(clock, tick, config, monkeypatc
 def test_initial_index_submission_failure_can_retry(clock, config, monkeypatch):
     schema = PayloadSchema("octet", 1)
     key = NodeType.ACTION, schema
-    memory = Memory(config, clock, strategies={key: OctetDistance()})
+    memory = Memory(config, clock.view, strategies={key: OctetDistance()})
     try:
 
         def unavailable(self, job):
@@ -143,7 +152,7 @@ def test_failed_shutdown_cannot_release_old_index_work_into_restored_ids(
                 assert release.wait(5)
             return payload
 
-    memory = Memory(config, clock, strategies={key: Gated()})
+    memory = Memory(config, clock.view, strategies={key: Gated()})
     memory.start()
     try:
         node = memory.write(Action(0, 0, schema, b"a", UUID(int=1)))
@@ -178,21 +187,25 @@ def test_failed_shutdown_cannot_release_old_index_work_into_restored_ids(
         ]
 
 
-def test_invalid_clock_sample_cannot_forget_live_graph(config, clock, tick):
-    with Memory(config, clock) as memory:
+def test_invalid_clock_sample_cannot_forget_live_graph(
+    config, clock, tick, monkeypatch
+):
+    with Memory(config, clock.view) as memory:
         node = memory.write(Pain(0, 0, 1))
         before = memory.export_snapshot()
         for sample in (float("inf"), float("nan")):
-            tick.time = sample
-            with pytest.raises(ValueError):
-                memory.get_metadata(node)
-            tick.time = 0
+            with monkeypatch.context() as patch:
+                patch.setattr(tick, "now_ns", lambda: sample)
+                with pytest.raises(TypeError):
+                    memory.get_metadata(node)
             assert memory.export_snapshot() == before
 
 
 def test_zero_credit_does_not_accumulate_duplicate_deadlines(config, clock):
-    config = replace(config, retrieval_ttl_coefficient=0, propagation_ttl_coefficient=0)
-    with Memory(config, clock) as memory:
+    config = replace(
+        config, retrieval_ttl_coefficient_ns=0, propagation_ttl_coefficient_ns=0
+    )
+    with Memory(config, clock.view) as memory:
         first = memory.write(Pain(0, 0, 1))
         second = memory.write(Pain(0, 0, 1))
         initial = memory.get_metadata(first)

@@ -15,6 +15,7 @@ from far_memory_core.domain import (
 from far_memory_core.memory import Memory
 from far_memory_core.search import SearchQuery
 from far_memory_core.snapshot import InvalidSnapshot
+from tests.host_support import restore_memory
 from tests.test_search import OctetDistance
 from tests.test_writes import FailingStore
 
@@ -28,7 +29,7 @@ def test_portable_roundtrip_offline_clock_and_rebuild(clock, tick, config):
         Bliss(1, 1, 0.125),
     ]
     memory = Memory(
-        config, clock, strategies={(NodeType.SENSORY, schema): OctetDistance()}
+        config, clock.view, strategies={(NodeType.SENSORY, schema): OctetDistance()}
     )
     with memory:
         ids = memory.write_batch(items)
@@ -45,11 +46,11 @@ def test_portable_roundtrip_offline_clock_and_rebuild(clock, tick, config):
     assert memory.export_snapshot() == data
     tick.time += 1000
     restored = Memory(
-        config, clock, strategies={(NodeType.SENSORY, schema): OctetDistance()}
+        config, clock.view, strategies={(NodeType.SENSORY, schema): OctetDistance()}
     )
     restored.restore_snapshot(data)
     assert restored.export_snapshot() == data
-    clock.resume()
+    clock.start()
     with restored:
         restored.drain_background()
         assert clock.now() == 3
@@ -63,7 +64,7 @@ def test_portable_roundtrip_offline_clock_and_rebuild(clock, tick, config):
 
 
 def test_restart_overrides_recompute_weights_only(clock, config):
-    memory = Memory(config, clock)
+    memory = Memory(config, clock.view)
     with memory:
         a, b = memory.write_batch([Pain(0, 0, 1), Bliss(1, 1, 1)])
         old = memory.get_metadata(a)
@@ -73,9 +74,9 @@ def test_restart_overrides_recompute_weights_only(clock, config):
         config,
         base_weight=3,
         max_propagation_depth=0,
-        max_transition_gap=0,
-        retrieval_ttl_coefficient=7,
-        initial_ttl_coefficient=100,
+        max_transition_gap_ns=0,
+        retrieval_ttl_coefficient_ns=7,
+        initial_ttl_coefficient_ns=100,
     )
     memory.restore_snapshot(data, config=fresh)
     with memory:
@@ -89,18 +90,18 @@ def test_restart_overrides_recompute_weights_only(clock, config):
 
 
 def test_bad_documents_preserve_existing_state(clock, config):
-    memory = Memory(config, clock)
+    memory = Memory(config, clock.view)
     with memory:
         memory.write_batch([Pain(0, 0, 1), Bliss(0, 0, 0.1)])
         data = memory.export_snapshot()
     clock.pause()
     edits = [
         lambda d: d.update(version=True),
-        lambda d: d["config"].pop("max_transition_gap"),
+        lambda d: d["config"].pop("max_transition_gap_ns"),
         lambda d: d["nodes"].append(d["nodes"][0]),
         lambda d: d["nodes"][0].update(intensity=1.1),
         lambda d: d["nodes"][0].update(weight=5),
-        lambda d: d["nodes"][0].update(expires_at=d["clock"]),
+        lambda d: d["nodes"][0].update(expires_at=d["clock"]["elapsed_ns"]),
         lambda d: d["edges"].clear(),
         lambda d: d["edges"].append(d["edges"][0]),
         lambda d: d["edges"][0].update(type="Transition"),
@@ -118,7 +119,7 @@ def test_bad_documents_preserve_existing_state(clock, config):
 
 def test_failed_replacement_reverts_clock_and_storage(clock, tick, config):
     store = FailingStore()
-    memory = Memory(config, clock, unit_of_work=store)
+    memory = Memory(config, clock.view, unit_of_work=store)
     with memory:
         memory.write(Pain(0, 0, 0.5))
         earlier = memory.export_snapshot()
@@ -126,18 +127,18 @@ def test_failed_replacement_reverts_clock_and_storage(clock, tick, config):
         memory.write(Bliss(0, 0, 0.9))
         current = memory.export_snapshot()
     with pytest.raises(RuntimeError, match="pause"):
-        memory.restore_snapshot(earlier)
+        restore_memory(memory, clock, earlier)
     clock.pause()
     store.fail_next = True
     with pytest.raises(OSError):
-        memory.restore_snapshot(earlier, config=replace(config, base_weight=3))
+        restore_memory(memory, clock, earlier, config=replace(config, base_weight=3))
     assert clock.now() == 3
     assert memory.config == config
     assert memory.export_snapshot() == current
 
 
 def test_invalid_predecessor_sets_are_rejected(clock, tick, config):
-    memory = Memory(config, clock)
+    memory = Memory(config, clock.view)
     with memory:
         early, left, right = memory.write_batch(
             [Pain(0, 0, 0), Pain(1, 1, 0), Bliss(1, 1, 0)]

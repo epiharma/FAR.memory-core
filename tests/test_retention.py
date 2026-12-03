@@ -11,10 +11,10 @@ from far_memory_core.weight import recalculate
 
 def test_separate_credits_and_retrieval():
     cfg = MemoryConfig(
-        initial_ttl_coefficient=10,
-        retrieval_ttl_coefficient=2,
-        propagation_ttl_coefficient=4,
-        max_transition_gap=1,
+        initial_ttl_coefficient_ns=10,
+        retrieval_ttl_coefficient_ns=2,
+        propagation_ttl_coefficient_ns=4,
+        max_transition_gap_ns=1,
         gc_interval_seconds=100,
     )
     with InMemoryUnitOfWork().transaction() as tx:
@@ -31,9 +31,9 @@ def test_separate_credits_and_retrieval():
         (old,) = add(Action(0, 0, PayloadSchema("cmd", 1), b"", uuid4()))
         pain, bliss = add(Pain(0, 0, 1), Bliss(0, 0, 0.5))
         assert old.expires_at == 10
-        assert (pain.expires_at, bliss.expires_at) == (22.5, 20)
+        assert (pain.expires_at, bliss.expires_at) == (23, 20)
         assert tx.graph.get(old.id).metadata.expires_at == 13
         add(Action(0, 0, PayloadSchema("cmd", 1), b"", uuid4()))
         assert tx.graph.get(old.id).metadata.expires_at == 13
         reinforce(tx.graph, old.id, cfg)
-        assert tx.graph.get(old.id).metadata.expires_at == 16.5
+        assert tx.graph.get(old.id).metadata.expires_at == 17

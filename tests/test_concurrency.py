@@ -28,7 +28,7 @@ class GatedStore(InMemoryUnitOfWork):
 
 
 def test_no_lost_reinforcement(clock, config):
-    with Memory(config, clock) as memory, ThreadPoolExecutor(8) as pool:
+    with Memory(config, clock.view) as memory, ThreadPoolExecutor(8) as pool:
         node = memory.write(Pain(0, 0, 0.5))
         initial = memory.get_metadata(node)
         start = Barrier(8)
@@ -47,7 +47,7 @@ def test_no_lost_reinforcement(clock, config):
 def test_retrieval_expiration_race(clock, tick, config, expire_first):
     store = GatedStore()
     with (
-        Memory(config, clock, unit_of_work=store) as memory,
+        Memory(config, clock.view, unit_of_work=store) as memory,
         ThreadPoolExecutor(2) as pool,
     ):
         node = memory.write(Pain(0, 0, 1))
@@ -85,7 +85,7 @@ def test_readers_pin_one_generation_and_can_run_together(clock, config):
         return True
 
     with (
-        Memory(config, clock, time_filter=policy) as memory,
+        Memory(config, clock.view, time_filter=policy) as memory,
         ThreadPoolExecutor(3) as pool,
     ):
         original = memory.write(Pain(0, 0, 1))
@@ -104,7 +104,7 @@ def test_readers_pin_one_generation_and_can_run_together(clock, config):
 def test_online_export_during_batch_sees_whole_commit(clock, config):
     store = GatedStore()
     with (
-        Memory(config, clock, unit_of_work=store) as memory,
+        Memory(config, clock.view, unit_of_work=store) as memory,
         ThreadPoolExecutor(2) as pool,
     ):
         memory.write(Pain(0, 0, 1))

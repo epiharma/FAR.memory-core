@@ -2,8 +2,8 @@ from dataclasses import FrozenInstanceError, replace
 from uuid import uuid4
 
 import pytest
+from far_clock import AgentClock, ManualTimeSource
 
-from far_memory_core.clock import AgentClock
 from far_memory_core.config import MemoryConfig
 from far_memory_core.domain import Action, Bliss, Pain, PayloadSchema, SensorySnapshot
 
@@ -31,8 +31,8 @@ def test_primitives_and_immutability():
 def test_config_from_file(tmp_path):
     p = tmp_path / "memory.toml"
     p.write_text(
-        "[memory]\ninitial_ttl_coefficient=10\nretrieval_ttl_coefficient=2\n"
-        "propagation_ttl_coefficient=3\nmax_transition_gap=4\ngc_interval_seconds=1"
+        "[memory]\ninitial_ttl_coefficient_ns=10\nretrieval_ttl_coefficient_ns=2\n"
+        "propagation_ttl_coefficient_ns=3\nmax_transition_gap_ns=4\ngc_interval_seconds=1"
     )
     cfg = MemoryConfig.from_toml(p)
     assert (cfg.base_weight, cfg.affective_decay_factor, cfg.max_propagation_depth) == (
@@ -41,11 +41,11 @@ def test_config_from_file(tmp_path):
         10,
     )
     for key, value in [
-        ("initial_ttl_coefficient", 0),
-        ("retrieval_ttl_coefficient", -1),
+        ("initial_ttl_coefficient_ns", 0),
+        ("retrieval_ttl_coefficient_ns", -1),
         ("affective_decay_factor", 1),
         ("max_propagation_depth", 1.5),
-        ("max_transition_gap", float("inf")),
+        ("max_transition_gap_ns", float("inf")),
         ("gc_interval_seconds", 0),
     ]:
         with pytest.raises(ValueError):
@@ -53,17 +53,21 @@ def test_config_from_file(tmp_path):
 
 
 def test_shared_timeline():
-    tick = [500]
-    clock = AgentClock(lambda: tick[0])
-    clock.resume()
-    tick[0] += 5
+    from far_clock import ClockSnapshot
+    from far_contracts import AgentTimestamp
+
+    tick = ManualTimeSource(500)
+    clock = AgentClock(tick)
+    clock.start()
+    tick.advance(5)
     clock.pause()
-    tick[0] += 1000
-    assert clock.now() == 5
-    with clock.restoring(2):
-        assert clock.now() == 2
-    with pytest.raises(ValueError), clock.restoring(99):
-        raise ValueError
-    clock.resume()
-    tick[0] += 7
-    assert clock.now() == 9
+    tick.advance(1000)
+    assert clock.view.now() == 5
+    clock.restore(ClockSnapshot(1, clock.timeline_id, AgentTimestamp(2)))
+    before = clock.snapshot()
+    with pytest.raises(ValueError):
+        clock.restore(ClockSnapshot(2, clock.timeline_id, AgentTimestamp(99)))
+    assert clock.snapshot() == before
+    clock.start()
+    tick.advance(7)
+    assert clock.view.now() == 9

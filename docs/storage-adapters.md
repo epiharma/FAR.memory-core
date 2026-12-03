@@ -21,14 +21,20 @@ The following example runs from the project or unpacked sdist. The first import 
 
 ```python
 from examples.custom_storage import ExampleIndex, ExampleStore, Exact
-from far_memory_core import AgentClock, Memory, MemoryConfig, NodeType, PayloadSchema
+from far_clock import AgentClock, ManualTimeSource
+from far_memory_core import Memory, MemoryConfig, NodeType, PayloadSchema
 
-clock = AgentClock()
+clock = AgentClock(ManualTimeSource())
 config = MemoryConfig.from_toml("examples/experimental.toml")
 schema = PayloadSchema("command", 1)
-clock.resume()
-with Memory(config, clock, unit_of_work=ExampleStore(), search_index=ExampleIndex(),
-            strategies={(NodeType.ACTION, schema): Exact()}) as memory:
+clock.start()
+with Memory(
+    config,
+    clock.view,
+    unit_of_work=ExampleStore(),
+    search_index=ExampleIndex(),
+    strategies={(NodeType.ACTION, schema): Exact()},
+) as memory:
     assert memory.config == config
 clock.pause()
 ```
@@ -43,7 +49,7 @@ All types below except standard-library types import from `far_memory_core`. Pro
 |---|---|
 | GraphReader.get(node: UUID) → Record | Fetch by identity or raise KeyError. Record(metadata: NodeMetadata, schema: PayloadSchema or None, intensity: float or None) contains enough information for traversal without loading fragment bytes. |
 | GraphReader.nodes() → Collection[UUID] | Enumerate every row in the selected generation, including staged rows inside a transaction. Membership provides existence checks. Core sweeps due rows using the logical clock. |
-| GraphReader.temporal_candidates(start: float, end: float, gap: float) → Collection[UUID] | Include every overlapping interval or point and every possible predecessor within the inclusive gap. Returning all IDs is valid. Core applies exact boundaries and ties. |
+| GraphReader.temporal_candidates(start: AgentTimestamp, end: AgentTimestamp, gap: AgentDuration) → Collection[UUID] | Include every overlapping interval or point and every possible predecessor within the inclusive gap. Returning all IDs is valid. Core applies exact boundaries and ties. |
 | GraphReader.adjacent(node: UUID) → Collection[Edge] | Return each incident edge once at either endpoint, or raise KeyError for a missing node. Edge(source: UUID, target: UUID, type: EdgeType) retains stored orientation. Core supplies ordered CoTemporal endpoints. |
 | GraphRepository.put(row: Record) → None | Insert or replace by metadata.id, including Core's weight/deadline updates. Preserve existing incident edges on update. GraphRepository extends GraphReader. |
 | GraphRepository.link(edge: Edge) → None | Both endpoints already exist in the transaction. Repeating the same edge is idempotent. Reject invalid endpoints or self-links. Roll back the transaction on error. |
@@ -54,8 +60,7 @@ All types below except standard-library types import from `far_memory_core`. Pro
 | UnitOfWork.read() → ReadView | Pin one committed graph and payload generation together. ReadView(graph: GraphReader, payloads: PayloadReader) must remain usable after the writer commits, including replacement. Its lifetime ends when callers release it. |
 | UnitOfWork.transaction(*, replace: bool = False) → AbstractContextManager[Transaction] | Yield transaction-scoped writable graph and payload repositories. Normal exit commits both together. Exceptional exit discards staged updates. Replacement starts with both stores empty and leaves old views usable. |
 | Transaction(graph, payloads, guard_publication=None) | Core may call the optional registration function with one AbstractContextManager[None]. Enter that context across publication. If entering, publishing or exiting fails, restore the previous generation before unlocking readers. |
-| Clock.now() → float | Thread-safe finite monotonic logical seconds. The host owns pause and resume. AgentClock.pause() and resume() return None. Downtime consumes no logical time. |
-| Clock.restoring(logical_time: float) → AbstractContextManager[None] | Offline only. Install the supplied time under synchronization and revert it if replacement fails. A clock that reports its own failure must leave the previous time in effect. |
+| Clock.now() → AgentTimestamp; Clock.timeline_id → UUID | Actual far_contracts read-only protocol: integer nonnegative ns on one authoritative timeline, supplied through a separate consumer view. |
 | SearchIndex.put(key: StrategyKey, node: UUID, encoded: bytes) → None | Insert/update the encoded entry for that identity and key. StrategyKey is tuple[NodeType, PayloadSchema]. |
 | SearchIndex.discard(node: UUID) → None; clear() → None | Remove an ID idempotently or clear all entries. Core can rebuild the entire index from authoritative live content. |
 | SearchIndex.search(key, sample: bytes, strategy: SimilarityStrategy) → Iterable[tuple[UUID, float]] | Score candidates for the requested key against the encoded sample. Return normalized scores. Core filters stale IDs against a pinned live graph and ranks/limits matches. |
@@ -65,7 +70,11 @@ All types below except standard-library types import from `far_memory_core`. Pro
 
 A writer sees its own staged changes. Other readers see the entire previous generation until successful publication. Serialize concurrent mutations and detach committed maps from any retained writable handles. Graph and payload writes, metadata updates, incident-edge removal and the final replacement must commit under the same authoritative boundary. For example, a single transactional engine with graph and payload tables can meet the contract. A database graph with independently overwritten files or objects is unsupported unless an adapter supplies an equivalent atomic version-publication protocol, rollback and old-reader lifetime management.
 
-The host starts/stops workers with the Memory context and owns clock pause/resume independently. Before offline restore, stop Memory and pause the shared clock. Export enumerates a consistent read generation including original payloads. Restore stages exact IDs, payloads, edges and deadlines, recalculates weights, rebuilds the expiry heap and coordinates clock publication. Use the publication guard for new integrations. Legacy transactions lacking the guard require a quiescent host and a clock capable of compensating a failed commit. The tests below exercise the guarded profile. Persistent crash recovery and distributed commit remain open.
+The host starts/stops Memory workers independently of Clock lifecycle. Memory receives only the read-only Clock. Before restoration, establish a host-wide quiescent barrier, stop/join Memory, pause and restore the authoritative Clock to the v2 snapshot UUID/time, then invoke Memory.restore_snapshot. Memory validates that exact match and atomically replaces its own state. On failure it preserves its preceding graph, payloads, configuration and derived state without changing Clock. Host-level Clock compensation and full-agent coordination remain future FAR.core work.
+
+The optional publication guard remains an adapter capability with unchanged enter/exit rollback semantics. Memory no longer passes a mutating Clock context into it. Legacy two-field transactions remain usable under the same quiescent host precondition. Durable crash recovery remains open.
+
+A nonempty UnitOfWork attachment requires an explicit store_timeline_id UUID matching the injected Clock. The host retains provenance across Memory instances. An empty store binds to the current Clock UUID. Ports do not gain a mandatory timeline storage method. Timestamps/temporal bounds use AgentTimestamp; gaps and logical configuration use AgentDuration in ns. These shared types are re-exported by far_memory_core. Never silently rescale adapter values or convert absolute timestamps to float. See [migration API changes](clock-migration.md).
 
 Core performs logical expiration before reads and mutations. It schedules physical payload/index deletion separately and retries pending cleanup. Metadata, neighbor and export readers may finish on a pinned generation. Strategies run outside the authoritative commit. Index delivery can lag or fail. Raise on failure so Core can record work for retry or hide a failed reset. The host can call retry_indexing(), rebuild_index() and drain_background(). Core checks liveness around publication and after scoring. Stop joins its worker before UUID reuse on restore. An adapter's put/clear/discard must complete synchronously at the port boundary or provide equivalent fencing for backend work still in flight. Otherwise a delayed remote write could overwrite a later generation. Close backend resources only after Memory stops and all readers complete.
 

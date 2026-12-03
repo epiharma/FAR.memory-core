@@ -7,7 +7,6 @@ import pytest
 
 from far_memory_core import (
     Action,
-    AgentClock,
     Bliss,
     Direction,
     EdgeType,
@@ -18,6 +17,7 @@ from far_memory_core import (
     SearchQuery,
     SensorySnapshot,
 )
+from tests.host_support import fresh_memory
 
 
 def test_generated_live_histories_match_independent_reference(config, clock, tick):
@@ -25,7 +25,7 @@ def test_generated_live_histories_match_independent_reference(config, clock, tic
     schema = PayloadSchema("octet", 1)
     device = UUID(int=1)
     original = {}
-    with Memory(config, clock) as memory:
+    with Memory(config, clock.view) as memory:
         for _ in range(45):
             tick.time += rng.randrange(4)
             items = []
@@ -78,6 +78,5 @@ def test_generated_live_histories_match_independent_reference(config, clock, tic
                 assert meta.weight == pytest.approx(weight)
                 assert tick.time < meta.expires_at
             data = memory.export_snapshot()
-            offline = Memory(config, AgentClock())
-            offline.restore_snapshot(data)
+            offline = fresh_memory(config, data)
             assert offline.export_snapshot() == data

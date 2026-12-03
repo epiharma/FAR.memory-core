@@ -1,3 +1,5 @@
+> Historical seconds-based implementation record. Current API and migration results are in [clock-migration.md](clock-migration.md) and [clock-migration-validation.md](clock-migration-validation.md).
+
 # Implementation handoff
 
 The implementation follows [FAR Memory design revision 3](../../FAR.intellectual-artifacts/FAR.memory-core/docs/design/FAR-memory-design.md), dated 2026-11-30. Its source file had SHA-256 `8ec0761a47c3dc0f7fb27591ad1ebc1b995c621087568eb7305862f52917499b` during validation.

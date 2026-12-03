@@ -11,10 +11,10 @@ from far_memory_core.storage import Edge, Record
 from far_memory_core.weight import recalculate
 
 CONFIG = MemoryConfig(
-    initial_ttl_coefficient=10,
-    retrieval_ttl_coefficient=2,
-    propagation_ttl_coefficient=3,
-    max_transition_gap=1,
+    initial_ttl_coefficient_ns=10,
+    retrieval_ttl_coefficient_ns=2,
+    propagation_ttl_coefficient_ns=3,
+    max_transition_gap_ns=1,
     gc_interval_seconds=100,
 )
 

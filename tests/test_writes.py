@@ -32,7 +32,7 @@ def test_batch_order_equivalence(clock, config):
     baseline = None
     for order in permutations(items):
         store = InMemoryUnitOfWork()
-        with Memory(config, clock, unit_of_work=store) as memory:
+        with Memory(config, clock.view, unit_of_work=store) as memory:
             ids = memory.write_batch(order)
             graph = store.read().graph
             mapping = dict(zip(ids, (item.type for item in order), strict=True))
@@ -60,7 +60,7 @@ def test_batch_order_equivalence(clock, config):
 
 def test_failed_single_and_batch_publish_nothing(clock, config):
     store = FailingStore()
-    with Memory(config, clock, unit_of_work=store) as memory:
+    with Memory(config, clock.view, unit_of_work=store) as memory:
         original = memory.write(Pain(0, 0, 0.4))
         row = store.read().graph.get(original)
         for items in ([Bliss(1, 1, 1)], [Pain(1, 1, 1), Bliss(1, 1, 1)]):

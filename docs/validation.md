@@ -1,3 +1,5 @@
+> Historical seconds-based implementation record. Current API and migration results are in [clock-migration.md](clock-migration.md) and [clock-migration-validation.md](clock-migration-validation.md).
+
 # Storage adapter integration validation
 
 The baseline was clean at `d785b606b00d0780803ce38fc42357e81d1ce05f`. Both previously recorded hashes matched and 59 tests passed in 6.41 s before edits. The same digest recipe below gives **`8bdf56171df451c9e1662a6a4a2b3760f0421bd77a7fba4c48f6c24daf615d80`** for the final 47 non-documentation files and `bf1e01582bbeef368cb14a8b8ae49ec13a2d3f709db23755c9462a9684329527` for the 15 package files. Installed wheel SHA-256 is `a0b35583e232a8ba904d431251a46cfc19640d6fd3f105c8317a6c908222ce8a`.

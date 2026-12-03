@@ -2,13 +2,17 @@
 
 from collections.abc import Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from threading import Lock
 from uuid import UUID
 
+from far_clock import AgentClock, ManualTimeSource
+from far_contracts import AgentDuration, AgentTimestamp
+
 from far_memory_core import (
     Action,
-    AgentClock,
     Edge,
     Experience,
     Memory,
@@ -43,7 +47,7 @@ class Graph:
         return self.rows[node]
 
     def temporal_candidates(
-        self, start: float, end: float, gap: float
+        self, start: AgentTimestamp, end: AgentTimestamp, gap: AgentDuration
     ) -> Collection[UUID]:
         return self.nodes()
 
@@ -151,28 +155,41 @@ class Exact:
 
 def main() -> None:
     config = MemoryConfig.from_toml(Path(__file__).with_name("experimental.toml"))
-    tick = [0.0]
-    clock = AgentClock(lambda: tick[0])
-    clock.resume()
+    tick = ManualTimeSource()
+    clock = AgentClock(tick)
+    clock.start()
     store, index = ExampleStore(), ExampleIndex()
     schema = PayloadSchema("command", 1)
     memory = Memory(
         config,
-        clock,
+        clock.view,
         unit_of_work=store,
         search_index=index,
         strategies={(NodeType.ACTION, schema): Exact()},
     )
-    item = Action(0, 0, schema, b"go", UUID(int=1))
+    item = Action(
+        AgentTimestamp((0) * 1_000_000_000),
+        AgentTimestamp((0) * 1_000_000_000),
+        schema,
+        b"go",
+        UUID(int=1),
+    )
     with memory:
         action = memory.write(item)
-        (pain,) = memory.write_batch([Pain(1, 1, 1)])
+        (pain,) = memory.write_batch(
+            [
+                Pain(
+                    AgentTimestamp((1) * 1_000_000_000),
+                    AgentTimestamp((1) * 1_000_000_000),
+                    1,
+                )
+            ]
+        )
         assert store.read().payloads.get(action) == item
         assert memory.get_neighbors(action)[0].node.id == pain
         before = memory.get_metadata(action)
-        assert (
-            memory.retrieve(action).metadata.expires_at
-            == before.expires_at + config.retrieval_ttl_coefficient * before.weight
+        assert memory.retrieve(action).metadata.expires_at == before.expires_at + ceil(
+            Fraction(config.retrieval_ttl_coefficient_ns) * Fraction(before.weight)
         )
         memory.drain_background()
         query = SearchQuery(
@@ -183,9 +200,9 @@ def main() -> None:
     clock.pause()
     memory.restore_snapshot(data)
     assert memory.export_snapshot() == data
-    clock.resume()
+    clock.start()
     with memory:
-        tick[0] = memory.get_metadata(action).expires_at
+        tick.advance(memory.get_metadata(action).expires_at - tick.now_ns())
         assert memory.search(query) == []
         assert action not in store.read().graph.nodes()
     print("External graph, payloads, index, transactions and snapshot passed.")

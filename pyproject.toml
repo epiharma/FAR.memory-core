@@ -8,10 +8,13 @@ version = "0.1.0.dev0"
 description = "In-memory FAR experience graph"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["far-contracts==0.1.0.dev0"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.11", "mypy>=1.15", "build>=1.2"]
+dev = ["pytest>=8", "ruff>=0.11", "mypy>=1.15", "build>=1.2", "far-clock==0.1.0.dev0"]
+
+[tool.setuptools.package-data]
+far_memory_core = ["py.typed"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

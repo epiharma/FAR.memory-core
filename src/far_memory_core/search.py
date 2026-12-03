@@ -4,15 +4,19 @@ from threading import Lock
 from typing import Protocol
 from uuid import UUID
 
-from .domain import NodeMetadata, NodeType, PayloadSchema, integer, number, unit
+from far_contracts import AgentTimestamp
+
+from .domain import NodeMetadata, NodeType, PayloadSchema, integer, unit
 from .storage import GraphReader, Record
 
 StrategyKey = tuple[NodeType, PayloadSchema]
-TimeFilter = Callable[[NodeMetadata, float | None, float | None], bool]
+TimeFilter = Callable[
+    [NodeMetadata, AgentTimestamp | None, AgentTimestamp | None], bool
+]
 
 
 def started_in_window(
-    node: NodeMetadata, lower: float | None, upper: float | None
+    node: NodeMetadata, lower: AgentTimestamp | None, upper: AgentTimestamp | None
 ) -> bool:
     """Optional Python policy: select starts in [lower, upper)."""
     return (lower is None or lower <= node.started_at) and (
@@ -28,8 +32,8 @@ class SearchQuery:
     payload_schema: PayloadSchema | None = None
     sensor_id: UUID | None = None
     actuator_id: UUID | None = None
-    time_from: float | None = None
-    time_to: float | None = None
+    time_from: AgentTimestamp | None = None
+    time_to: AgentTimestamp | None = None
     min_similarity: float | None = None
 
     def __post_init__(self) -> None:
@@ -51,7 +55,7 @@ class SearchQuery:
                 raise ValueError("device filters require UUIDs")
         for bound in (self.time_from, self.time_to):
             if bound is not None:
-                number(bound, "time bound")
+                integer(bound, "time bound", 0)
         if (
             self.time_from is not None
             and self.time_to is not None

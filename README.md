@@ -1,87 +1,85 @@
 # FAR Memory Core
 
-A Python implementation of revision 3 of the FAR Memory design. Each sensory fragment, dispatched primitive command, Pain occurrence, or Bliss occurrence has its own identity and expiration deadline. Memory owns the temporal graph, calculates weights from live affective neighbors, and extends retention on a successful content retrieval.
+Memory records SensorySnapshot, Action, Pain and Bliss occurrences in a temporal graph. It owns graph-derived weights, additive retention, strict logical expiration, transactional graph/payload storage and rebuildable similarity indexing.
+
+Logical time uses **nonnegative integer nanoseconds** on the host's authoritative timeline. Memory consumes the actual read-only `far_contracts.Clock`. The runtime dependency is `far-contracts==0.1.0.dev0`; FAR.clock is development/example infrastructure.
 
 ## Run locally
 
-From the repository root, with Python 3.11 or later:
-
-```sh
-python -m pip install -e ".[dev]"
-python -m pytest -q
-python examples/smoke.py
-```
-
-The package has no runtime dependencies outside Python's standard library. The smoke example uses an experimental TOML configuration and an injected clock.
-
-## Record and retrieve experience
+Supply the matching private/local contracts and clock artifacts, then install `.[dev]` and run `python -m pytest -q`. The development extra includes FAR.clock. The examples use ManualTimeSource and run on platforms without a production SystemTimeSource backend.
 
 ```python
 from uuid import uuid4
+from far_clock import AgentClock, ManualTimeSource
+from far_memory_core import Memory, MemoryConfig, Pain, SensorySnapshot, PayloadSchema
 
-from far_memory_core import (
-    AgentClock, Memory, MemoryConfig, NodeType, Pain, PayloadSchema,
-    SearchQuery, SensorySnapshot,
-)
-
+source = ManualTimeSource()
+owner = AgentClock(source)
+owner.start()
 config = MemoryConfig.from_toml("examples/experimental.toml")
-clock = AgentClock()
-clock.resume()
-sensor = uuid4()
-schema = PayloadSchema("pcm-fragment", 1)
-
-with Memory(config, clock) as memory:
-    time = clock.now()
-    fragment, pain = memory.write_batch([
-        SensorySnapshot(time, time, schema, b"\x00\x40", sensor),
-        Pain(time, time, 0.6),
-    ])
-    hits = memory.search(SearchQuery(node_type=NodeType.SENSORY, sensor_id=sensor, limit=1))
+memory = Memory(config, owner.view)
+with memory:
+    now = owner.view.now()
+    fragment, pain = memory.write_batch(
+        [
+            SensorySnapshot(now, now, PayloadSchema("pcm", 1), b"sample", uuid4()),
+            Pain(now, now, 0.5),
+        ]
+    )
     metadata = memory.get_metadata(fragment)
-    neighbors = memory.get_neighbors(fragment)
-    full_node = memory.retrieve(fragment)
-    snapshot_bytes = memory.export_snapshot()
+    content = memory.retrieve(fragment)
 
-clock.pause()
-restored = Memory(config, clock)
-restored.restore_snapshot(snapshot_bytes)
-clock.resume()
-with restored:
-    assert restored.get_metadata(fragment).id == fragment
+# This example has one host and no concurrent consumers.
+owner.pause()
+clock_checkpoint = owner.snapshot()
+data = memory.export_snapshot()
+fresh = AgentClock(ManualTimeSource())
+fresh.restore(clock_checkpoint)
+restored = Memory(config, fresh.view)
+restored.restore_snapshot(data)
+assert restored.export_snapshot() == data
 ```
 
-Inject the agent's shared clock wherever experience is timestamped. The host owns pause and resume. A Memory context starts and stops its workers. The batch result preserves input order. Metadata, neighbors, search results, and exported snapshots can be inspected without extending retention. A successful `retrieve` returns the experience and its reinforced metadata.
+The host owns Clock start/pause/restore and the quiescent restoration barrier. Memory restores only its own state, requires exact snapshot timeline/time equality with the already-restored Clock, and never mutates Clock. A failed Memory restore retains its preceding state. Host-level Clock rollback and full-agent coordinated restoration remain future FAR.core responsibilities.
 
-## Configuration
+## Public operations and configuration
 
-Supply the initial, retrieval, and propagation TTL coefficients, the maximum transition gap, and the GC polling interval explicitly. All five are measured in seconds. The approved weight defaults are base weight 1.0, affective decay factor 0.5, and traversal depth 10. The example file sets all eight parameters. Its retention and gap settings are experimental.
+`write`, `write_batch`, `search`, `get_metadata`, `get_neighbors` and `retrieve` retain their capabilities. Only successful content retrieval reinforces that node's TTL. Metadata, neighbors, search, indexing and export do not reinforce retention. Memory's context starts/stops its maintenance workers independently of Clock lifecycle.
 
-Load a validated `MemoryConfig` at startup. For a configuration change between runs, call `restore_snapshot(data, config=new_config)` while offline. Memory recalculates weights using the supplied configuration. Existing deadlines and edges survive the change.
+Configuration supplies `initial_ttl_coefficient_ns`, `retrieval_ttl_coefficient_ns`, `propagation_ttl_coefficient_ns`, `max_transition_gap_ns`, and the operational `gc_interval_seconds`. Weight defaults remain base 1.0, decay 0.5 and depth 10. Duration coefficients/gap remain explicit experimental settings. The bundled values preserve their previous physical durations.
 
-## Similarity search
+TTL formulas are unchanged. Exact rational duration calculations aggregate all applicable reinforcement contributions per node/operation, then round upward to integer ns once. Zero stays zero. Absolute timestamps and deadlines remain integers. Weight, intensity and similarity remain floating-point quantities.
 
-Pass a `strategies` mapping to `Memory`, keyed by `(NodeType, PayloadSchema)`. A strategy implements `encode(payload: bytes) -> bytes` and `similarity(sample: bytes, candidate: bytes) -> float`. The latter compares encoded values and returns a score in [0, 1]. Strategies must support concurrent use by searches and the indexing worker. Schema versions match exactly in this binding. Metadata-only searches require no strategy.
+Snapshot schema v2 contains exact integer times, effective configuration and timeline identity. Schema v1 is rejected atomically; there is no legacy conversion. The former local Memory AgentClock has been removed. [Migration design and public API changes](docs/clock-migration.md)
 
-Similarity indexing runs after commit. Use `retry_indexing()` after recovering a failed index or strategy, or `rebuild_index()` after losing the index. Both schedule background work. `drain_background()` waits for work already queued. For time-bounded searches, pass a `time_filter` policy to the constructor. The included `started_in_window` policy selects experience starts in a half-open window.
+## Storage and search extension points
 
-## Validation and integration
-
-The [implementation handoff](docs/implementation.md) maps design sections to code and tests, records the local binding decisions, and lists open integration contracts. The [validation record](docs/validation.md) gives the commands and results for this working tree.
-
-## Using Custom Storage Backends
-
-The host passes one transactional graph/payload store and a separately rebuildable search index to the existing constructor. This example runs from the project or unpacked source distribution with the wheel installed.
+Pass `unit_of_work`, `search_index`, `strategies` and optional `time_filter` to the constructor. Graph/payload transactions and immutable pinned generations remain separate from the derived SearchIndex. The default backend is optional. A nonempty store attachment requires `store_timeline_id` matching the injected Clock; the host retains that provenance when reusing the store.
 
 ```python
-from far_memory_core import AgentClock, InMemorySearchIndex, InMemoryUnitOfWork, Memory, MemoryConfig, Pain
+from examples.custom_storage import ExampleStore, ExampleIndex
+from far_clock import AgentClock, ManualTimeSource
+from far_memory_core import Memory, MemoryConfig
 
+owner = AgentClock(ManualTimeSource())
+owner.start()
 config = MemoryConfig.from_toml("examples/experimental.toml")
-clock = AgentClock()
-clock.resume()
-with Memory(config, clock, unit_of_work=InMemoryUnitOfWork(), search_index=InMemorySearchIndex()) as memory:
-    node = memory.write(Pain(0, 0, 0.5))
-    assert memory.get_metadata(node).id == node
-clock.pause()
+store = ExampleStore()
+with Memory(
+    config, owner.view, unit_of_work=store, search_index=ExampleIndex()
+) as memory:
+    assert memory.timeline_id == owner.timeline_id
+owner.pause()
 ```
 
-For an independently implemented store and index, run `python -I examples/custom_storage.py` with the installed package. The example exercises all six consumer operations, search indexing, snapshot replacement and logical expiration. Adapter authors can run the same contract tests used for the reference backend. [Adapter contracts and conformance instructions](docs/storage-adapters.md)
+Similarity strategies are registered by `(NodeType, PayloadSchema)`, compare encoded immutable bytes and return [0,1] scores. Exact schema versions match; ranking uses similarity. Indexing is eventual and rebuildable, with retry and liveness filtering. Time-bounded searches keep their injected policy; `started_in_window` selects starts in a half-open window.
+
+Run `python examples/smoke.py`, `python examples/custom_storage.py` and `python -m pytest -q tests/test_backend_contract.py`. Both reference and independent adapters share the conformance suite. [Storage adapter guide](docs/storage-adapters.md)
+
+## Evidence and handoff
+
+- [Assessment and approved D1–D5 decisions](docs/clock-migration-assessment.md)
+- [Migration design, configuration and integration handoff](docs/clock-migration.md)
+- [Executed validation, benchmark comparison and readiness](docs/clock-migration-validation.md)
+
+Earlier implementation/audit/benchmark documents preserve the seconds-based history. Production deployment, native suspend validation, sensor time mapping and full-agent recovery are outside this migration's verified integration scope.

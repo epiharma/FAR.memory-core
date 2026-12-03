@@ -1,6 +1,6 @@
 """FAR experience memory."""
 
-from .clock import AgentClock, Clock
+from .clock import AgentDuration, AgentTimestamp, Clock
 from .config import MemoryConfig
 from .domain import (
     Action,
@@ -43,7 +43,8 @@ from .storage import (
 
 __all__ = [
     "Action",
-    "AgentClock",
+    "AgentDuration",
+    "AgentTimestamp",
     "Bliss",
     "Clock",
     "Direction",

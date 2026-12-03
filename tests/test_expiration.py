@@ -17,12 +17,12 @@ def action(t):
 
 def test_strict_fragmentation_and_stale_deadlines(clock, tick, config):
     store = InMemoryUnitOfWork()
-    with Memory(config, clock, unit_of_work=store) as memory:
+    with Memory(config, clock.view, unit_of_work=store) as memory:
         a, bridge, pain = memory.write_batch([action(0), action(1), Pain(2, 2, 1)])
         assert memory.get_metadata(a).weight == 1.25
         memory.retrieve(a)
         updated = memory.retrieve(a).metadata
-        tick.time = 12.5
+        tick.time = 13
         assert memory.get_metadata(a) == updated
         tick.time = 15
         with pytest.raises(KeyError):
@@ -41,7 +41,7 @@ def test_strict_fragmentation_and_stale_deadlines(clock, tick, config):
 
 def test_atomic_due_batch_and_expiry_commit_failure(clock, tick, config):
     store = FailingStore()
-    with Memory(config, clock, unit_of_work=store) as memory:
+    with Memory(config, clock.view, unit_of_work=store) as memory:
         ids = memory.write_batch([action(0), action(0), action(0)])
         tick.time = 10
         store.fail_next = True
@@ -56,7 +56,7 @@ def test_atomic_due_batch_and_expiry_commit_failure(clock, tick, config):
 
 
 def test_ordinary_bridge_changes_weight_without_granting_ttl(clock, config):
-    with Memory(replace(config, max_transition_gap=0), clock) as memory:
+    with Memory(replace(config, max_transition_gap_ns=0), clock.view) as memory:
         source, affect = memory.write_batch([action(0), Pain(2, 2, 1)])
         before = memory.get_metadata(source)
         memory.write(replace(action(0), ended_at=3))
@@ -81,7 +81,7 @@ def test_background_gc_runs_without_public_reads(clock, tick, config):
 
     store = NotifyingStore()
     with Memory(
-        replace(config, gc_interval_seconds=0.01), clock, unit_of_work=store
+        replace(config, gc_interval_seconds=0.01), clock.view, unit_of_work=store
     ) as memory:
         node = memory.write(action(0))
         tick.time = 10

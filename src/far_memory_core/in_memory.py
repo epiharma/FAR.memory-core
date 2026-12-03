@@ -5,6 +5,8 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from threading import Lock
 from uuid import UUID
 
+from far_contracts import AgentDuration, AgentTimestamp
+
 from .domain import Experience
 from .storage import Edge, ReadView, Record, Transaction
 
@@ -26,7 +28,7 @@ class _GraphView:
         return self._links[node]
 
     def temporal_candidates(
-        self, start: float, end: float, gap: float
+        self, start: AgentTimestamp, end: AgentTimestamp, gap: AgentDuration
     ) -> Collection[UUID]:
         return [
             node

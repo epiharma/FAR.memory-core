@@ -19,7 +19,7 @@ from tests.test_writes import FailingStore
 
 def test_failed_retrieval_cannot_reinforce(clock, config, tick):
     store = FailingStore()
-    with Memory(config, clock, unit_of_work=store) as memory:
+    with Memory(config, clock.view, unit_of_work=store) as memory:
         node = memory.write(Action(0, 0, PayloadSchema("cmd", 1), b"x", uuid4()))
         before = memory.get_metadata(node)
         store.fail_next = True
@@ -31,13 +31,23 @@ def test_failed_retrieval_cannot_reinforce(clock, config, tick):
             memory.retrieve(node)
 
 
-def test_unrepresentable_reinforcement_rolls_back(clock, config):
-    with Memory(replace(config, initial_ttl_coefficient=1e30), clock) as memory:
+def test_integer_reinforcement_preserves_precision_and_rollback(clock, config):
+    store = FailingStore()
+    with Memory(
+        replace(
+            config, initial_ttl_coefficient_ns=10**1000, retrieval_ttl_coefficient_ns=1
+        ),
+        clock.view,
+        unit_of_work=store,
+    ) as memory:
         node = memory.write(Action(0, 0, PayloadSchema("cmd", 1), b"x", uuid4()))
         before = memory.get_metadata(node)
-        with pytest.raises(ValueError, match="precision"):
+        assert memory.retrieve(node).metadata.expires_at == before.expires_at + 1
+        current = memory.get_metadata(node)
+        store.fail_next = True
+        with pytest.raises(OSError):
             memory.retrieve(node)
-        assert memory.get_metadata(node) == before
+        assert memory.get_metadata(node) == current
 
 
 def test_failed_physical_cleanup_can_retry_after_strict_expiry(clock, config, tick):
@@ -57,7 +67,7 @@ def test_failed_physical_cleanup_can_retry_after_strict_expiry(clock, config, ti
                         raise OSError("payload cleanup failure") from None
 
     store = FlakyStore()
-    with Memory(config, clock, unit_of_work=store) as memory:
+    with Memory(config, clock.view, unit_of_work=store) as memory:
         item = Action(0, 0, PayloadSchema("cmd", 1), b"x", uuid4())
         node = memory.write(item)
         store.fail_cleanup = True
@@ -89,7 +99,7 @@ def test_failed_index_reset_hides_prior_generation(clock, config):
     )
     with Memory(
         config,
-        clock,
+        clock.view,
         search_index=index,
         strategies={(NodeType.ACTION, schema): OctetDistance()},
     ) as memory:

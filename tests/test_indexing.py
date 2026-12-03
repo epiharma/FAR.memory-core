@@ -21,7 +21,7 @@ def test_failed_index_retry_and_rebuild(clock, config):
     key = NodeType.SENSORY, schema
     query = SearchQuery(node_type=key[0], limit=3, payload_schema=schema, payload=b"x")
     with Memory(
-        config, clock, strategies={key: OctetDistance()}, search_index=index
+        config, clock.view, strategies={key: OctetDistance()}, search_index=index
     ) as memory:
         item = SensorySnapshot(0, 0, schema, b"x", uuid4())
         node = memory.write(item)
@@ -56,7 +56,7 @@ def test_expired_during_encoding_and_stale_candidate(clock, tick, config):
     index = InMemorySearchIndex()
     query = SearchQuery(node_type=key[0], limit=1, payload_schema=schema, payload=b"y")
     with Memory(
-        config, clock, strategies={key: Blocked()}, search_index=index
+        config, clock.view, strategies={key: Blocked()}, search_index=index
     ) as memory:
         node = memory.write(SensorySnapshot(0, 0, schema, b"x", uuid4()))
         try:

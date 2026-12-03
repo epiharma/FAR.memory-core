@@ -7,6 +7,7 @@ from threading import Event
 from uuid import UUID
 
 import pytest
+from far_clock import AgentClock, ManualTimeSource
 
 from far_memory_core import Edge, EdgeType, NodeType, Pain, PayloadSchema, Record
 
@@ -153,7 +154,6 @@ class BackendContract:
     def test_index_rebuild_and_stale_candidate(self, store, index):
         from far_memory_core import (
             Action,
-            AgentClock,
             Memory,
             MemoryConfig,
             SearchQuery,
@@ -168,14 +168,14 @@ class BackendContract:
 
         schema = PayloadSchema("octet", 1)
         key = NodeType.ACTION, schema
-        tick = [0.0]
-        clock = AgentClock(lambda: tick[0])
-        clock.resume()
+        tick = ManualTimeSource()
+        clock = AgentClock(tick)
+        clock.start()
         cfg = MemoryConfig(
-            initial_ttl_coefficient=10,
-            retrieval_ttl_coefficient=1,
-            propagation_ttl_coefficient=1,
-            max_transition_gap=1,
+            initial_ttl_coefficient_ns=10,
+            retrieval_ttl_coefficient_ns=1,
+            propagation_ttl_coefficient_ns=1,
+            max_transition_gap_ns=1,
             gc_interval_seconds=1000,
         )
         query = SearchQuery(
@@ -183,7 +183,7 @@ class BackendContract:
         )
         with Memory(
             cfg,
-            clock,
+            clock.view,
             unit_of_work=store,
             search_index=index,
             strategies={key: Match()},
@@ -196,7 +196,7 @@ class BackendContract:
             memory.rebuild_index()
             memory.drain_background()
             assert [r.node for r in memory.search(query)] == [meta]
-            tick[0] = meta.expires_at
+            tick.advance(meta.expires_at - tick.now_ns())
             memory.collect_garbage()
             memory.drain_background()
             index.put(key, n, b"x")

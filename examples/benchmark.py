@@ -16,9 +16,11 @@ from threading import Barrier
 from time import perf_counter_ns
 from uuid import UUID
 
+from far_clock import AgentClock, ManualTimeSource
+from far_contracts import AgentTimestamp
+
 from far_memory_core import (
     Action,
-    AgentClock,
     Bliss,
     Experience,
     InMemorySearchIndex,
@@ -109,22 +111,38 @@ def run(size: int, path: Path) -> dict[str, int | float | list[float] | None]:
     for i in range(size):
         if i >= size // 3 and i % load["affect_every"] == 0:
             kind = (Pain, Bliss)[(i // load["affect_every"]) % 2]
-            items.append(kind(i, i, 0.75))
+            items.append(
+                kind(
+                    AgentTimestamp((i) * 1_000_000_000),
+                    AgentTimestamp((i) * 1_000_000_000),
+                    0.75,
+                )
+            )
         else:
             fragment = SensorySnapshot if i < size // 3 or i % 2 else Action
             items.append(
-                fragment(i, i, schema, rng.randbytes(load["payload_bytes"]), device)
+                fragment(
+                    AgentTimestamp((i) * 1_000_000_000),
+                    AgentTimestamp((i) * 1_000_000_000),
+                    schema,
+                    rng.randbytes(load["payload_bytes"]),
+                    device,
+                )
             )
-    tick = [0.0]
-    clock = AgentClock(lambda: tick[0])
-    clock.resume()
+    tick = ManualTimeSource()
+    clock = AgentClock(tick)
+    clock.start()
     index = MeasuredIndex()
     store = InMemoryUnitOfWork()
     strategies: dict[StrategyKey, SimilarityStrategy] = {
         (t, schema): Octets() for t in (NodeType.SENSORY, NodeType.ACTION)
     }
     memory = Memory(
-        config, clock, unit_of_work=store, strategies=strategies, search_index=index
+        config,
+        clock.view,
+        unit_of_work=store,
+        strategies=strategies,
+        search_index=index,
     )
     ids: list[UUID] = []
     stats: dict[str, int | float | list[float] | None] = {"nodes": size}
@@ -211,7 +229,7 @@ def run(size: int, path: Path) -> dict[str, int | float | list[float] | None]:
     t = perf_counter_ns()
     memory.restore_snapshot(data)
     stats["restore_ms"] = milliseconds(t)
-    clock.resume()
+    clock.start()
     with memory:
         memory.drain_background()
         assert memory.export_snapshot() == data
@@ -219,7 +237,7 @@ def run(size: int, path: Path) -> dict[str, int | float | list[float] | None]:
         old_reader = weakref.ref(pinned.graph)
         deadline = max(pinned.graph.get(n).metadata.expires_at for n in ids)
         # A controlled time source makes every row due in one collection.
-        tick[0] = deadline
+        tick.advance(deadline - tick.now_ns())
         with memory._writer:
             t = perf_counter_ns()
             memory.collect_garbage()

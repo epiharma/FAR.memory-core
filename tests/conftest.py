@@ -1,17 +1,17 @@
-from dataclasses import dataclass
-
 import pytest
+from far_clock import AgentClock, ManualTimeSource
 
-from far_memory_core.clock import AgentClock
 from far_memory_core.config import MemoryConfig
 
 
-@dataclass
-class Tick:
-    time: float = 0
+class Tick(ManualTimeSource):
+    @property
+    def time(self):
+        return self.now_ns()
 
-    def __call__(self):
-        return self.time
+    @time.setter
+    def time(self, value):
+        self.advance(value - self.now_ns())
 
 
 @pytest.fixture
@@ -21,18 +21,18 @@ def tick():
 
 @pytest.fixture
 def clock(tick):
-    clock = AgentClock(tick)
-    clock.resume()
-    return clock
+    owner = AgentClock(tick)
+    owner.start()
+    return owner
 
 
 @pytest.fixture
 def config():
-    # Explicit test coefficients in logical seconds.
+    # Small integer-ns fixtures deliberately exercise quantization.
     return MemoryConfig(
-        initial_ttl_coefficient=10,
-        retrieval_ttl_coefficient=2,
-        propagation_ttl_coefficient=4,
-        max_transition_gap=1,
+        initial_ttl_coefficient_ns=10,
+        retrieval_ttl_coefficient_ns=2,
+        propagation_ttl_coefficient_ns=4,
+        max_transition_gap_ns=1,
         gc_interval_seconds=1000,
     )

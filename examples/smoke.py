@@ -1,12 +1,16 @@
 """Exercise the installed package through public contracts with a controlled clock."""
 
 from dataclasses import replace
+from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from uuid import uuid4
 
+from far_clock import AgentClock, ManualTimeSource
+from far_contracts import AgentTimestamp
+
 from far_memory_core import (
     Action,
-    AgentClock,
     Bliss,
     Memory,
     MemoryConfig,
@@ -20,15 +24,41 @@ from far_memory_core import (
 
 def main() -> None:
     config = MemoryConfig.from_toml(Path(__file__).with_name("experimental.toml"))
-    tick = [0.0]
-    clock = AgentClock(lambda: tick[0])
-    clock.resume()
+    tick = ManualTimeSource()
+    clock = AgentClock(tick)
+    clock.start()
     schema = PayloadSchema("octets", 1)
-    memory = Memory(config, clock)
+    memory = Memory(config, clock.view)
     with memory:
-        sensory = memory.write(SensorySnapshot(0, 0, schema, b"sample", uuid4()))
+        sensory = memory.write(
+            SensorySnapshot(
+                AgentTimestamp((0) * 1_000_000_000),
+                AgentTimestamp((0) * 1_000_000_000),
+                schema,
+                b"sample",
+                uuid4(),
+            )
+        )
         action, _, _ = memory.write_batch(
-            [Action(1, 1, schema, b"go", uuid4()), Pain(1, 1, 0.75), Bliss(1, 1, 0.25)]
+            [
+                Action(
+                    AgentTimestamp((1) * 1_000_000_000),
+                    AgentTimestamp((1) * 1_000_000_000),
+                    schema,
+                    b"go",
+                    uuid4(),
+                ),
+                Pain(
+                    AgentTimestamp((1) * 1_000_000_000),
+                    AgentTimestamp((1) * 1_000_000_000),
+                    0.75,
+                ),
+                Bliss(
+                    AgentTimestamp((1) * 1_000_000_000),
+                    AgentTimestamp((1) * 1_000_000_000),
+                    0.25,
+                ),
+            ]
         )
         (result,) = memory.search(SearchQuery(node_type=NodeType.ACTION, limit=1))
         assert result.node == memory.get_metadata(action)
@@ -40,18 +70,23 @@ def main() -> None:
         )
         assert content.metadata == replace(
             result.node,
-            expires_at=result.node.expires_at
-            + config.retrieval_ttl_coefficient * result.node.weight,
+            expires_at=AgentTimestamp(
+                result.node.expires_at
+                + ceil(
+                    Fraction(config.retrieval_ttl_coefficient_ns)
+                    * Fraction(result.node.weight)
+                )
+            ),
         )
         snapshot = memory.export_snapshot()
     clock.pause()
-    restored = Memory(config, clock)
+    restored = Memory(config, clock.view)
     restored.restore_snapshot(snapshot)
     assert restored.export_snapshot() == snapshot
-    clock.resume()
+    clock.start()
     with restored:
         assert restored.get_metadata(action) == content.metadata
-        tick[0] = content.metadata.expires_at
+        tick.advance(content.metadata.expires_at - tick.now_ns())
         assert restored.search(SearchQuery(node_type=NodeType.ACTION, limit=1)) == []
     print(
         "Public API smoke passed: writes, search, neighbors, retrieval, snapshot restore, expiration."

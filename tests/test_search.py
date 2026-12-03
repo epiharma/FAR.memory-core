@@ -23,7 +23,7 @@ def test_similarity_only_and_metadata_contracts(clock, config):
     device = uuid4()
     with Memory(
         config,
-        clock,
+        clock.view,
         search_index=index,
         strategies={key: OctetDistance()},
         time_filter=started_in_window,
@@ -75,7 +75,7 @@ def test_strategy_score_validation(clock, config):
     key = NodeType.ACTION, schema
     index = InMemorySearchIndex()
     with Memory(
-        config, clock, strategies={key: Invalid()}, search_index=index
+        config, clock.view, strategies={key: Invalid()}, search_index=index
     ) as memory:
         a = memory.write(Action(0, 0, schema, b"x", uuid4()))
         memory.drain_background()

@@ -1,3 +1,5 @@
+> Historical seconds-based implementation record. Current API and migration results are in [clock-migration.md](clock-migration.md) and [clock-migration-validation.md](clock-migration-validation.md).
+
 # Revision 3 independent architecture audit
 
 **Controlled local integration is READY for the supplied in-memory backend and shared clock.** The baseline passed its original suite but could publish a failed write, expose a partial restore, and lose the handle to an unfinished index worker. The corrected checkout passed the rollback, same-UUID replacement and independent history checks below. The gate at the end defines the scope of this verdict.

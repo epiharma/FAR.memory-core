@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
+from far_contracts import AgentDuration, AgentTimestamp
+
 from .domain import (
     Action,
     Bliss,
@@ -25,7 +27,7 @@ class Record:
     intensity: float | None
 
     @classmethod
-    def new(cls, node_id: UUID, item: Experience, now: float) -> "Record":
+    def new(cls, node_id: UUID, item: Experience, now: AgentTimestamp) -> "Record":
         meta = NodeMetadata(
             node_id,
             item.type,
@@ -33,7 +35,7 @@ class Record:
             item.ended_at,
             now,
             now,
-            0,
+            0.0,
             item.sensor_id if isinstance(item, SensorySnapshot) else None,
             item.actuator_id if isinstance(item, Action) else None,
         )
@@ -60,7 +62,7 @@ class GraphReader(Protocol):
     def get(self, node: UUID) -> Record: ...
     def nodes(self) -> Collection[UUID]: ...
     def temporal_candidates(
-        self, start: float, end: float, gap: float
+        self, start: AgentTimestamp, end: AgentTimestamp, gap: AgentDuration
     ) -> Collection[UUID]:
         """Return a superset of overlaps and eligible predecessors."""
         ...

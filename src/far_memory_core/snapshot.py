@@ -1,4 +1,4 @@
-"""Portable JSON v1 binding. Only authoritative experience state crosses this boundary."""
+"""Portable JSON v2: exact ns and timeline metadata, without Clock control."""
 
 import base64
 import json
@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass, fields, replace
 from itertools import combinations
 from typing import Any
 from uuid import UUID
+
+from far_contracts import AgentTimestamp
 
 from .config import MemoryConfig
 from .domain import (
@@ -17,13 +19,15 @@ from .domain import (
     Pain,
     PayloadSchema,
     SensorySnapshot,
-    number,
+    integer,
 )
 from .storage import Edge, ReadView, Record
 from .topology import overlaps
 
 
-def export(view: ReadView, clock_time: float, config: MemoryConfig) -> bytes:
+def export(
+    view: ReadView, clock_time: AgentTimestamp, config: MemoryConfig, timeline_id: UUID
+) -> bytes:
     nodes = []
     edges: set[tuple[str, str, str]] = set()
     for node in sorted(view.graph.nodes()):
@@ -52,8 +56,9 @@ def export(view: ReadView, clock_time: float, config: MemoryConfig) -> bytes:
             for e in view.graph.adjacent(node)
         )
     document = {
-        "version": 1,
-        "clock": clock_time,
+        "version": 2,
+        "time_unit": "ns",
+        "clock": {"timeline_id": str(timeline_id), "elapsed_ns": clock_time},
         "config": asdict(config),
         "nodes": nodes,
         "edges": [dict(source=a, target=b, type=t) for a, b, t in sorted(edges)],
@@ -88,13 +93,14 @@ def _uuid(value: object) -> UUID:
 
 @dataclass(frozen=True)
 class Snapshot:
-    clock: float
+    clock: AgentTimestamp
+    timeline_id: UUID
     config: MemoryConfig
     nodes: dict[UUID, tuple[Record, Experience]]
     edges: list[Edge]
 
 
-def _decode_node(raw: object, clock_time: float) -> tuple[Record, Experience]:
+def _decode_node(raw: object, clock_time: AgentTimestamp) -> tuple[Record, Experience]:
     if not isinstance(raw, dict):
         raise InvalidSnapshot("invalid node")
     kind = NodeType(raw["type"])
@@ -113,8 +119,10 @@ def _decode_node(raw: object, clock_time: float) -> tuple[Record, Experience]:
         payload = base64.b64decode(raw["payload"], validate=True)
         cls = SensorySnapshot if kind is NodeType.SENSORY else Action
         item = cls(start, end, schema, payload, _uuid(raw[device]))
-    created = number(raw["created_at"], "created_at")
-    expires = number(raw["expires_at"], "expires_at")
+    integer(raw["created_at"], "created_at", 0)
+    integer(raw["expires_at"], "expires_at", 0)
+    created = AgentTimestamp(raw["created_at"])
+    expires = AgentTimestamp(raw["expires_at"])
     if created > clock_time or expires <= clock_time:
         raise InvalidSnapshot("snapshot must contain only nodes live at its clock time")
     row = Record.new(_uuid(raw["id"]), item, created)
@@ -123,13 +131,22 @@ def _decode_node(raw: object, clock_time: float) -> tuple[Record, Experience]:
 
 def decode(data: bytes) -> Snapshot:
     try:
-        doc = _fields(
-            json.loads(data.decode("utf-8"), object_pairs_hook=_unique),
-            {"version", "clock", "config", "nodes", "edges"},
-        )
-        if type(doc["version"]) is not int or doc["version"] != 1:
+        raw_document = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+        if (
+            not isinstance(raw_document, dict)
+            or type(raw_document.get("version")) is not int
+            or raw_document["version"] != 2
+        ):
             raise InvalidSnapshot("unsupported snapshot version")
-        clock_time = number(doc["clock"], "clock")
+        doc = _fields(
+            raw_document, {"version", "time_unit", "clock", "config", "nodes", "edges"}
+        )
+        if doc["time_unit"] != "ns":
+            raise InvalidSnapshot("snapshot time_unit must be ns")
+        clock = _fields(doc["clock"], {"timeline_id", "elapsed_ns"})
+        integer(clock["elapsed_ns"], "elapsed_ns", 0)
+        clock_time = AgentTimestamp(clock["elapsed_ns"])
+        timeline_id = _uuid(clock["timeline_id"])
         config = MemoryConfig(
             **_fields(doc["config"], {f.name for f in fields(MemoryConfig)})
         )
@@ -197,7 +214,7 @@ def decode(data: bytes) -> Snapshot:
                     raise InvalidSnapshot(
                         "transition omits a known eligible predecessor"
                     )
-        return Snapshot(clock_time, config, nodes, edges)
+        return Snapshot(clock_time, timeline_id, config, nodes, edges)
     except (ValueError, KeyError, TypeError, OverflowError) as exc:
         if isinstance(exc, InvalidSnapshot):
             raise

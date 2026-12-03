@@ -5,22 +5,24 @@ from logging import getLogger
 from threading import TIMEOUT_MAX, Event, Thread
 from uuid import UUID
 
+from far_contracts import AgentTimestamp
+
 from .storage import GraphReader
 
 
 class ExpirationQueue:
     def __init__(self) -> None:
-        self._heap: list[tuple[float, UUID]] = []
+        self._heap: list[tuple[AgentTimestamp, UUID]] = []
 
     def rebuild(self, graph: GraphReader) -> None:
         self._heap = [(graph.get(n).metadata.expires_at, n) for n in graph.nodes()]
         heapify(self._heap)
 
-    def update(self, deadlines: Iterable[tuple[float, UUID]]) -> None:
+    def update(self, deadlines: Iterable[tuple[AgentTimestamp, UUID]]) -> None:
         for entry in deadlines:
             heappush(self._heap, entry)
 
-    def due(self, now: float, graph: GraphReader) -> set[UUID]:
+    def due(self, now: AgentTimestamp, graph: GraphReader) -> set[UUID]:
         due = set()
         while self._heap and self._heap[0][0] <= now:
             deadline, node = heappop(self._heap)

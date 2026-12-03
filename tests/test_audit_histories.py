@@ -1,6 +1,6 @@
 import json
 from dataclasses import replace
-from math import inf
+from math import ceil, inf
 from random import Random
 from uuid import UUID
 
@@ -24,7 +24,7 @@ def action(t):
 
 
 def test_new_affect_shortens_path_to_old_affect_but_only_credits_itself(clock, config):
-    with Memory(config, clock) as memory:
+    with Memory(config, clock.view) as memory:
         target, *_, old = memory.write_batch(
             [action(t) for t in range(4)] + [Pain(4, 4, 1)]
         )
@@ -35,20 +35,19 @@ def test_new_affect_shortens_path_to_old_affect_but_only_credits_itself(clock, c
         assert after == replace(
             before,
             weight=1 + 0.5**2 + 0.5 * 0.5,
-            expires_at=before.expires_at + 4 * 0.5 * 0.5,
+            expires_at=before.expires_at + 1,
         )
         assert memory.get_metadata(old).weight == 2 + 0.5 * 0.5
         assert memory.get_metadata(fresh).expires_at == 10 * (1 + 0.5 + 0.5)
-        assert (
-            memory.retrieve(target).metadata.expires_at
-            == after.expires_at + 2 * after.weight
+        assert memory.retrieve(target).metadata.expires_at == after.expires_at + ceil(
+            2 * after.weight
         )
 
 
 def test_losing_shortcut_increases_finite_distance_without_revoking_ttl(
     clock, tick, config
 ):
-    with Memory(config, clock) as memory:
+    with Memory(config, clock.view) as memory:
         path = memory.write_batch([action(t) for t in range(4)] + [Pain(4, 4, 1)])
         for node in path:
             for _ in range(3):
@@ -117,7 +116,9 @@ class Model:
                 if instants[n] & instants[other]:
                     a, b = sorted((n, other))
                     self.edges.add((a, b, EdgeType.COTEMPORAL))
-                elif 0 <= item.started_at - x.ended_at <= self.cfg.max_transition_gap:
+                elif (
+                    0 <= item.started_at - x.ended_at <= self.cfg.max_transition_gap_ns
+                ):
                     earlier.append((x.ended_at, other))
             if earlier:
                 latest = max(t for t, _ in earlier)
@@ -126,12 +127,13 @@ class Model:
                 )
         d = self.distances()
         for n in batch:
-            self.deadlines[n] = now + self.cfg.initial_ttl_coefficient * self.weight(
-                n, d
+            self.deadlines[n] = now + ceil(
+                self.cfg.initial_ttl_coefficient_ns * self.weight(n, d)
             )
         for n in old:
-            self.deadlines[n] += self.cfg.propagation_ttl_coefficient * sum(
-                self.contribution(n, b, d) for b in batch
+            self.deadlines[n] += ceil(
+                self.cfg.propagation_ttl_coefficient_ns
+                * sum(self.contribution(n, b, d) for b in batch)
             )
 
     def check(self, memory):
@@ -160,9 +162,9 @@ def test_operation_history_against_independent_topology_and_deadline_model(
     config, clock, tick, seed
 ):
     rng = Random(seed)
-    cfg = replace(config, max_propagation_depth=3, initial_ttl_coefficient=6)
+    cfg = replace(config, max_propagation_depth=3, initial_ttl_coefficient_ns=6)
     model = Model(cfg)
-    memory = Memory(cfg, clock)
+    memory = Memory(cfg, clock.view)
     with memory:
         for step in range(60):
             tick.time += rng.randrange(4)
@@ -172,13 +174,14 @@ def test_operation_history_against_independent_topology_and_deadline_model(
                 memory.stop()
                 clock.pause()
                 memory.restore_snapshot(data)
-                clock.resume()
+                clock.start()
                 memory.start()
                 assert memory.export_snapshot() == data
             elif step % 4 == 3 and model.items:
                 n = rng.choice(list(model.items))
-                model.deadlines[n] += cfg.retrieval_ttl_coefficient * model.weight(
-                    n, model.distances()
+                model.deadlines[n] += ceil(
+                    cfg.retrieval_ttl_coefficient_ns
+                    * model.weight(n, model.distances())
                 )
                 full = memory.retrieve(n)
                 assert full.experience == model.items[n]

@@ -1,6 +1,8 @@
 from collections.abc import Collection
 from uuid import UUID
 
+from far_contracts import AgentDuration, AgentTimestamp
+
 from .domain import EdgeType, NodeMetadata
 from .storage import Edge, GraphRepository
 
@@ -15,11 +17,13 @@ def overlaps(a: NodeMetadata, b: NodeMetadata) -> bool:
     return max(a.started_at, b.started_at) < min(a.ended_at, b.ended_at)
 
 
-def connect_batch(graph: GraphRepository, new: Collection[UUID], gap: float) -> None:
+def connect_batch(
+    graph: GraphRepository, new: Collection[UUID], gap: AgentDuration
+) -> None:
     for target in new:
         current = graph.get(target).metadata
         predecessors: list[UUID] = []
-        latest = float("-inf")
+        latest: AgentTimestamp | None = None
         for source in graph.temporal_candidates(
             current.started_at, current.ended_at, gap
         ):
@@ -30,7 +34,7 @@ def connect_batch(graph: GraphRepository, new: Collection[UUID], gap: float) -> 
                 left, right = sorted((source, target))
                 graph.link(Edge(left, right, EdgeType.COTEMPORAL))
             elif 0 <= current.started_at - candidate.ended_at <= gap:
-                if candidate.ended_at > latest:
+                if latest is None or candidate.ended_at > latest:
                     latest = candidate.ended_at
                     predecessors.clear()
                 if candidate.ended_at == latest:

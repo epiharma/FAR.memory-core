@@ -1,3 +1,5 @@
+> Historical seconds-based implementation record. Current API and migration results are in [clock-migration.md](clock-migration.md) and [clock-migration-validation.md](clock-migration-validation.md).
+
 # In-memory performance characterization
 
 At 1,536 live nodes, median online export took 24.81 ms and offline restore took 1,067.33 ms. The same operations at 96 nodes took 2.41 ms and 11.72 ms. Restore was the longest measured operation. These results cover a sparse temporal chain on one Windows machine. FAR has no approved production latency or throughput threshold.

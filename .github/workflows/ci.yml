@@ -8,6 +8,8 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    env:
+      PIP_EXTRA_INDEX_URL: ${{ secrets.FAR_PYTHON_INDEX_URL }}
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +35,9 @@ jobs:
         run: python -m build
       - name: Smoke-test the wheel in a clean environment
         run: |
+          python -m pip wheel --wheel-dir dist/dependencies far-contracts==0.1.0.dev0 far-clock==0.1.0.dev0
           python -m venv "$RUNNER_TEMP/wheel-check"
-          "$RUNNER_TEMP/wheel-check/bin/python" -m pip install --no-index --no-deps dist/*.whl
+          "$RUNNER_TEMP/wheel-check/bin/python" -m pip install --no-index --find-links dist/dependencies dist/*.whl far-clock==0.1.0.dev0
+          "$RUNNER_TEMP/wheel-check/bin/python" -m pip check
           "$RUNNER_TEMP/wheel-check/bin/python" -I examples/smoke.py
+          "$RUNNER_TEMP/wheel-check/bin/python" -I examples/custom_storage.py

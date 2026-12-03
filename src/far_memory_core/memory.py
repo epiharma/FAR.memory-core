@@ -5,6 +5,8 @@ from threading import Lock, RLock
 from typing import Self
 from uuid import UUID, uuid4
 
+from far_contracts import AgentTimestamp
+
 from . import snapshot
 from .clock import Clock
 from .config import MemoryConfig
@@ -19,7 +21,7 @@ from .domain import (
     NodeMetadata,
     Pain,
     SensorySnapshot,
-    number,
+    integer,
 )
 from .expiration import Background, ExpirationQueue
 from .in_memory import InMemoryUnitOfWork
@@ -52,12 +54,23 @@ class Memory:
         search_index: SearchIndex | None = None,
         strategies: Mapping[StrategyKey, SimilarityStrategy] | None = None,
         time_filter: TimeFilter | None = None,
+        store_timeline_id: UUID | None = None,
     ) -> None:
         if not isinstance(config, MemoryConfig):
             raise TypeError("config must be a validated MemoryConfig")
         self._config = config
         self._clock = clock
         self._store = unit_of_work if unit_of_work is not None else InMemoryUnitOfWork()
+        identity = clock.timeline_id
+        if type(identity) is not UUID:
+            raise ValueError("Clock timeline_id must be a UUID")
+        if store_timeline_id is not None and (
+            type(store_timeline_id) is not UUID or store_timeline_id != identity
+        ):
+            raise ValueError("store timeline does not match Clock")
+        if self._store.read().graph.nodes() and store_timeline_id is None:
+            raise ValueError("nonempty store requires store_timeline_id")
+        self._timeline_id = identity
         self._search = Search(
             strategies or {},
             search_index if search_index is not None else InMemorySearchIndex(),
@@ -73,6 +86,19 @@ class Memory:
         self._indexing = IndexMaintenance(self._search, self._capture)
 
     @property
+    def timeline_id(self) -> UUID:
+        return self._timeline_id
+
+    def _now(self) -> AgentTimestamp:
+        if self._clock.timeline_id != self._timeline_id:
+            raise RuntimeError("Clock timeline changed")
+        now = self._clock.now()
+        integer(now, "clock time", 0)
+        if self._clock.timeline_id != self._timeline_id:
+            raise RuntimeError("Clock timeline changed")
+        return now
+
+    @property
     def config(self) -> MemoryConfig:
         with self._writer:
             return self._config
@@ -83,7 +109,7 @@ class Memory:
             if self._background is not None:
                 raise RuntimeError("memory is already running")
             self._deadlines.rebuild(self._store.read().graph)
-            self._expire(self._clock.now())
+            self._expire(self._now())
             with self._store.transaction() as tx:
                 recalculate(tx.graph, tx.graph.nodes(), self.config)
             nodes = self._store.read().graph.nodes()
@@ -118,8 +144,8 @@ class Memory:
             raise RuntimeError("memory is offline")
         return self._background
 
-    def _expire(self, now: float) -> None:
-        number(now, "clock time")
+    def _expire(self, now: AgentTimestamp) -> None:
+        integer(now, "clock time", 0)
         graph = self._store.read().graph
         try:
             due = self._deadlines.due(now, graph)
@@ -171,7 +197,7 @@ class Memory:
     def collect_garbage(self) -> None:
         with self._writer:
             self._require_running()
-            self._expire(self._clock.now())
+            self._expire(self._now())
             self._schedule_cleanup()
 
     def drain_background(self) -> None:
@@ -198,7 +224,7 @@ class Memory:
     def retry_indexing(self) -> None:
         with self._writer:
             background = self._require_running()
-            self._expire(self._clock.now())
+            self._expire(self._now())
             if not self._indexing.ready.is_set():
                 self.rebuild_index()
             else:
@@ -209,12 +235,12 @@ class Memory:
 
     def export_snapshot(self) -> bytes:
         with self._writer:
-            now = self._clock.now()
+            now = self._now()
             if self._background is None:
                 self._deadlines.rebuild(self._store.read().graph)
             self._expire(now)
             view, config = self._store.read(), self.config
-        return snapshot.export(view, now, config)
+        return snapshot.export(view, now, config, self._timeline_id)
 
     def restore_snapshot(
         self, data: bytes, *, config: MemoryConfig | None = None
@@ -228,30 +254,18 @@ class Memory:
             if not isinstance(effective, MemoryConfig):
                 raise TypeError("config must be a validated MemoryConfig")
             queue = ExpirationQueue()
-            previous_time: float | None = None
-            try:
-                with self._store.transaction(replace=True) as tx:
-                    for node, (row, item) in staged.nodes.items():
-                        tx.graph.put(row)
-                        tx.payloads.put(node, item)
-                    for edge in staged.edges:
-                        tx.graph.link(edge)
-                    recalculate(tx.graph, tx.graph.nodes(), effective)
-                    queue.rebuild(tx.graph)
-                    guard = self._clock.restoring(staged.clock)
-                    if tx.guard_publication is not None:
-                        tx.guard_publication(guard)
-                    else:
-                        # Legacy adapters are restored with the shared agent offline.
-                        before = self._clock.now()
-                        with guard:
-                            pass
-                        previous_time = before
-            except BaseException:
-                if previous_time is not None:
-                    with self._clock.restoring(previous_time):
-                        pass
-                raise
+            if staged.timeline_id != self._timeline_id or self._now() != staged.clock:
+                raise ValueError(
+                    "snapshot timeline/time does not match the host-restored Clock"
+                )
+            with self._store.transaction(replace=True) as tx:
+                for node, (row, item) in staged.nodes.items():
+                    tx.graph.put(row)
+                    tx.payloads.put(node, item)
+                for edge in staged.edges:
+                    tx.graph.link(edge)
+                recalculate(tx.graph, tx.graph.nodes(), effective)
+                queue.rebuild(tx.graph)
             self._config = effective
             self._deadlines = queue
             self._garbage.clear()
@@ -273,14 +287,14 @@ class Memory:
             raise ValueError("unrecognized experience")
         with self._writer:
             background = self._require_running()
-            now = self._clock.now()
+            now = self._now()
             self._expire(now)
             ids = [uuid4() for _ in items]
             with self._deadline_transaction() as tx:
                 for node, item in zip(ids, items, strict=True):
                     tx.payloads.put(node, item)
                     tx.graph.put(Record.new(node, item, now))
-                connect_batch(tx.graph, ids, self.config.max_transition_gap)
+                connect_batch(tx.graph, ids, self.config.max_transition_gap_ns)
                 affected = distances(tx.graph, ids, self.config.max_propagation_depth)
                 recalculate(tx.graph, affected.keys(), self.config)
                 changed = initialize_batch(tx.graph, ids, now, self.config)
@@ -296,7 +310,7 @@ class Memory:
 
     def _capture(self) -> ReadView:
         with self._writer:
-            self._expire(self._clock.now())
+            self._expire(self._now())
             return self._store.read()
 
     def get_metadata(self, node_id: UUID) -> NodeMetadata:
@@ -331,7 +345,7 @@ class Memory:
     def retrieve(self, node_id: UUID) -> MemoryNode:
         with self._writer:
             self._require_running()
-            self._expire(self._clock.now())
+            self._expire(self._now())
             with self._deadline_transaction() as tx:
                 previous = tx.graph.get(node_id).metadata.expires_at
                 item = tx.payloads.get(node_id)

@@ -2,7 +2,6 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
-from math import inf, nextafter
 from threading import Event
 from uuid import UUID
 
@@ -23,6 +22,7 @@ from far_memory_core import (
 )
 from far_memory_core.expiration import Background
 from far_memory_core.storage import Transaction
+from tests.host_support import restore_memory
 from tests.test_search import OctetDistance
 
 
@@ -39,7 +39,7 @@ def test_read_pinned_before_expiration(clock, tick, config, monkeypatch, operati
         return True
 
     with (
-        Memory(config, clock, time_filter=policy) as memory,
+        Memory(config, clock.view, time_filter=policy) as memory,
         ThreadPoolExecutor(1) as pool,
     ):
         a, b = memory.write_batch([Pain(0, 0, 1), Bliss(0, 0, 1)])
@@ -80,7 +80,7 @@ def test_read_pinned_before_expiration(clock, tick, config, monkeypatch, operati
         result = future.result(5)
         if operation == "export":
             doc = json.loads(result)
-            assert doc["clock"] == 0
+            assert doc["clock"]["elapsed_ns"] == 0
             assert {n["id"] for n in doc["nodes"]} == {str(a), str(b)}
             assert len(doc["edges"]) == 1
         elif operation == "search":
@@ -112,7 +112,10 @@ def test_delayed_similarity_rechecks_liveness_and_generation(
     key = NodeType.ACTION, schema
     with (
         Memory(
-            config, clock, search_index=SlowIndex(), strategies={key: OctetDistance()}
+            config,
+            clock.view,
+            search_index=SlowIndex(),
+            strategies={key: OctetDistance()},
         ) as memory,
         ThreadPoolExecutor(1) as pool,
     ):
@@ -171,7 +174,7 @@ def test_offline_restore_joins_inflight_indexer_before_reusing_uuid(
     monkeypatch.setattr(Background, "close", close_and_signal)
     schema = PayloadSchema("octet", 1)
     key = NodeType.ACTION, schema
-    memory = Memory(config, clock, strategies={key: Gated()}, search_index=Index())
+    memory = Memory(config, clock.view, strategies={key: Gated()}, search_index=Index())
     with memory, ThreadPoolExecutor(2) as pool:
         node = memory.write(Action(0, 0, schema, b"a", UUID(int=1)))
         try:
@@ -205,7 +208,7 @@ def test_offline_restore_joins_inflight_indexer_before_reusing_uuid(
 
 
 def test_snapshot_validation_preserves_entire_state(clock, config):
-    memory = Memory(config, clock)
+    memory = Memory(config, clock.view)
     with memory:
         node, _ = memory.write_batch(
             [Action(0, 0, PayloadSchema("cmd", 1), b"x", UUID(int=1)), Pain(1, 1, 0.5)]
@@ -213,7 +216,7 @@ def test_snapshot_validation_preserves_entire_state(clock, config):
         data = memory.export_snapshot()
     clock.pause()
     for edit in (
-        lambda d, a, p, e: d.update(version=2),
+        lambda d, a, p, e: d.update(version=1),
         lambda d, a, p, e: d.update(clock=float("nan")),
         lambda d, a, p, e: a.pop("payload"),
         lambda d, a, p, e: a.update(payload="??"),
@@ -241,11 +244,19 @@ def test_snapshot_validation_preserves_entire_state(clock, config):
         assert memory.retrieve(node).experience.payload == b"x"
 
 
-def test_finite_input_overflow_rolls_back_original_batch(clock, config):
-    with Memory(replace(config, initial_ttl_coefficient=1e308), clock) as memory:
+def test_huge_integer_ttl_preserves_batch_rollback(clock, config):
+    from tests.test_writes import FailingStore
+
+    store = FailingStore()
+    with Memory(
+        replace(config, initial_ttl_coefficient_ns=10**400),
+        clock.view,
+        unit_of_work=store,
+    ) as memory:
         original = memory.write(Pain(0, 0, 0.25))
         before = memory.export_snapshot()
-        with pytest.raises((ValueError, OverflowError)):
+        store.fail_next = True
+        with pytest.raises(OSError):
             memory.write_batch([Pain(0, 0, 1), Bliss(0, 0, 1)])
         assert (
             memory.export_snapshot() == before
@@ -256,7 +267,7 @@ def test_finite_input_overflow_rolls_back_original_batch(clock, config):
 def test_missing_last_zero_gap_transition_is_impossible_under_any_config(
     clock, tick, config
 ):
-    memory = Memory(config, clock)
+    memory = Memory(config, clock.view)
     with memory:
         memory.write(Pain(0, 1, 0.5))
         tick.time = 1
@@ -272,21 +283,21 @@ def test_missing_last_zero_gap_transition_is_impossible_under_any_config(
 
 
 def test_just_outside_gap_and_late_touch_survive_restore(clock, tick, config):
-    with Memory(config, clock) as memory:
+    with Memory(config, clock.view) as memory:
         target = memory.write(Pain(2, 2, 0))
         tick.time = 1
         late = memory.write(Bliss(1, 2, 0))
-        outside = memory.write(Pain(nextafter(3.0, inf), 4, 0))
+        outside = memory.write(Pain(4, 4, 0))
         assert all(not memory.get_neighbors(n) for n in (target, late, outside))
         data = memory.export_snapshot()
     clock.pause()
-    memory.restore_snapshot(data, config=replace(config, max_transition_gap=1000))
+    memory.restore_snapshot(data, config=replace(config, max_transition_gap_ns=1000))
     with memory:
         assert all(not memory.get_neighbors(n) for n in (target, late, outside))
 
 
 def test_returned_collections_and_content_cannot_edit_the_store(clock, config):
-    with Memory(config, clock) as memory:
+    with Memory(config, clock.view) as memory:
         schema = PayloadSchema("octet", 1)
         node, affect = memory.write_batch(
             [Action(0, 0, schema, b"a", UUID(int=1)), Pain(0, 0, 1)]
@@ -327,7 +338,7 @@ def test_legacy_transaction_rolls_back_clock_on_commit_failure(clock, tick, conf
                     raise OSError("legacy publication failed")
 
     store = LegacyStore()
-    memory = Memory(config, clock, unit_of_work=store)
+    memory = Memory(config, clock.view, unit_of_work=store)
     with memory:
         memory.write(Pain(0, 0, 1))
         first = memory.export_snapshot()
@@ -337,7 +348,7 @@ def test_legacy_transaction_rolls_back_clock_on_commit_failure(clock, tick, conf
     clock.pause()
     store.fail = True
     with pytest.raises(OSError):
-        memory.restore_snapshot(first)
+        restore_memory(memory, clock, first)
     assert clock.now() == 3 and memory.export_snapshot() == before
-    memory.restore_snapshot(first)
+    restore_memory(memory, clock, first)
     assert clock.now() == 0 and memory.export_snapshot() == first
